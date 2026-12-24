@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.provider.CallLog
 import android.hardware.camera2.CameraManager
 import android.os.Bundle
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -65,6 +68,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var statusText by mutableStateOf("Sagar-AI systems ready")
     private var jsonLog by mutableStateOf("{ }")
     private var isListening by mutableStateOf(false)
+    private var alwaysListen by mutableStateOf(false)
+    private var pendingWakeEnable = false
     private var showSettings by mutableStateOf(false)
     private var selectedProvider by mutableStateOf("OpenAI")
     private var apiKeyInput by mutableStateOf("")
@@ -86,8 +91,25 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val audioPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) startListening()
-        else statusText = "Microphone permission is required for voice commands."
+        if (granted && pendingWakeEnable) {
+            pendingWakeEnable = false
+            requestNotificationPermissionAndStartWake()
+        } else if (granted) startListening()
+        else {
+            pendingWakeEnable = false
+            alwaysListen = false
+            statusText = "Microphone permission is required for voice commands."
+        }
+    }
+
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startJarvisWakeService() else {
+            alwaysListen = false
+            localState.edit().putBoolean("always_listen", false).apply()
+            statusText = "Notification permission is required for the persistent Jarvis notification."
+        }
     }
 
     private val cameraPermission = registerForActivityResult(
@@ -124,6 +146,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         actionDispatcher = ActionDispatcher(this)
         selectedProvider = secureKeyStore.getProvider()
         busyMode = localState.getBoolean("busy_mode", false)
+        alwaysListen = localState.getBoolean("always_listen", false)
         missedSummary = localState.getString("last_missed_summary", "No missed-call summary recorded yet.")
             ?: "No missed-call summary recorded yet."
         accessibilityEnabled = isAccessibilityServiceEnabled()
@@ -208,6 +231,39 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         }
 
 
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF102235)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("ALWAYS LISTEN (JARVIS)", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Text("Keep the wake-word listener active with a persistent notification.", color = Color(0xFF9DB7CC), fontSize = 11.sp)
+                                }
+                                Switch(
+                                    checked = alwaysListen,
+                                    onCheckedChange = { enabled ->
+                                        alwaysListen = enabled
+                                        localState.edit().putBoolean("always_listen", enabled).apply()
+                                        if (enabled) {
+                                            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                                pendingWakeEnable = true
+                                                audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+                                            } else requestNotificationPermissionAndStartWake()
+                                        } else {
+                                            stopService(Intent(this@MainActivity, JarvisWakeService::class.java))
+                                            statusText = "Jarvis Always Listen disabled."
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
@@ -513,13 +569,65 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 }
             }
         }
+        if (alwaysListen &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNotificationPermissionAndStartWake()
+        }
+        handleWakeIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWakeIntent(intent)
+    }
+
+    private fun handleWakeIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(JarvisWakeService.EXTRA_WAKE_WORD, false) == true) {
+            intent.removeExtra(JarvisWakeService.EXTRA_WAKE_WORD)
+            statusText = "Jarvis detected. Listening for your command…"
+            Handler(Looper.getMainLooper()).postDelayed({
+                speak("Hello Sagar, bataiye kya karna hai?")
+                Handler(Looper.getMainLooper()).postDelayed({ requestOrStartListening() }, 2200L)
+            }, 650L)
+        }
+    }
+
+    private fun requestNotificationPermissionAndStartWake() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else startJarvisWakeService()
+    }
+
+    private fun startJarvisWakeService() {
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_RESUME))
+            statusText = "Jarvis Always Listen is active."
+        } catch (error: Exception) {
+            alwaysListen = false
+            localState.edit().putBoolean("always_listen", false).apply()
+            statusText = "Could not start Jarvis listener: " + (error.localizedMessage ?: "Permission or system restriction")
+        }
+    }
+
+    private fun resumeJarvisWakeServiceAfterCommand() {
+        if (alwaysListen && localState.getBoolean("always_listen", false)) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                try { startService(Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_RESUME)) }
+                catch (_: Exception) { }
+            }, 3200L)
+        }
     }
 
     private fun processTranscript(transcript: String) {
         val apiKey = secureKeyStore.readApiKey(selectedProvider)
-        if (apiKey.isNullOrBlank()) {
+        if (apiKey.isNullOrBlank() && selectedProvider != "Gemini") {
             statusText = "Add your $selectedProvider API key in Settings first."
             speak("Please add your API key in settings first.")
+            resumeJarvisWakeServiceAfterCommand()
             return
         }
 
@@ -536,6 +644,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 jsonLog = JSONObject()
                     .put("error", error.localizedMessage ?: "Unknown error")
                     .toString(2)
+            } finally {
+                resumeJarvisWakeServiceAfterCommand()
             }
         }
     }
