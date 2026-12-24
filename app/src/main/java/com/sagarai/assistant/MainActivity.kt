@@ -521,8 +521,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                     }
                                     Button(
                                         onClick = {
-                                            workflowMessage = if (!accessibilityEnabled) {
-                                                "Enable Sagar-AI Accessibility first."
+                                            if (!isAccessibilityServiceEnabled()) {
+                                                accessibilityEnabled = false
+                                                accessibilityPromptReason = "Filling the Zomato search field needs Sagar-AI Accessibility Service."
+                                                showAccessibilityDialog = true
+                                                workflowMessage = "Enable Sagar-AI Accessibility to fill this search."
                                             } else if (SagarAccessibilityService.fillSearchInActiveApp("com.application.zomato", zomatoQuery.trim())) {
                                                 "Search text filled. Review it and tap Search yourself."
                                             } else {
@@ -1016,16 +1019,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             ?: options[avoid.size % options.size]
     }
     private fun speakStory(story: String) {
-        val engine = textToSpeech
-        if (engine == null) { storyStatus = "TTS not ready · story text remains visible."; return }
-        val parts = splitForSpeech(story)
-        engine.stop()
-        parts.forEachIndexed { index, part ->
-            if (engine.speak(part, if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "story-" + index) == TextToSpeech.ERROR) storyStatus = "TTS error · story text visible; tap retry."
+        if (textToSpeech == null) {
+            storyStatus = "TTS not ready · story text remains visible."
+            return
         }
-        storyStatus = "Playing story · ${parts.size} sentences queued. Say Ruko to stop."
+        storyStatus = "Playing story · voice playback queued. You can stop it with the on-screen STOP STORY button."
         markSessionActivity()
-        scheduleStoryStopListening()
+        speak(story)
     }
 
     private fun scheduleStoryStopListening() {
@@ -1083,6 +1083,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun isNegatedCallMention(text: String): Boolean =
+        Regex("(?i)\\b(?:mat|nahi|nahin|don't|dont|do not|never)\\b.{0,55}\\b(?:call|phone|dial|lagao|lagana)\\b|\\b(?:call|phone|dial|lagao|lagana)\\b.{0,45}\\b(?:mat|nahi|nahin|don't|dont|do not|never)\\b")
+            .containsMatchIn(text)
+
+    private fun isExplicitPositiveCallRequest(text: String): Boolean =
+        !isNegatedCallMention(text) && Regex(
+            "(?i)^\\s*(?:please\\s+)?(?:call|phone|dial)\\s+(?:\\+?\\d|[\\p{L}])|" +
+                "\\b[\\p{L}][\\p{L}\\s'-]{0,35}\\s+ko\\s+(?:call|phone)\\s+(?:karo|kar do|lagao)\\b|" +
+                "\\b(?:call|phone|dial)\\s+(?:karo|kar do|lagao)\\s+[\\p{L}\\d]"
+        ).containsMatchIn(text)
+
     private fun processTranscript(transcript: String) {
         markSessionActivity()
         if (handlePendingCallConfirmation(transcript)) return
@@ -1112,7 +1123,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         lifecycleScope.launch {
             statusText = "Thinking with $selectedProvider…"
             try {
-                val command = aiBrain.ask(provider, apiKey.orEmpty(), transcript)
+                val proposed = aiBrain.ask(provider, apiKey.orEmpty(), transcript)
+                val command = if (proposed.action == "call_number" && !isExplicitPositiveCallRequest(transcript)) {
+                    AssistantCommand("Samajh gaya — aap call nahi karna chahte. Main video play karne wali baat par dhyan deta hoon.", "none")
+                } else proposed
                 jsonLog = command.toJson().toString(2)
                 speak(command.reply)
                 executeAndroidAction(command)
@@ -1143,6 +1157,19 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun executeAndroidAction(command: AssistantCommand) {
+        val needsAccessibility = command.action in setOf(
+            "play_youtube_video", "focus_search", "scroll_screen", "click_middle_result",
+            "play_pause", "expand_quick_settings", "expand_notifications"
+        )
+        if (needsAccessibility && !isAccessibilityServiceEnabled()) {
+            accessibilityEnabled = false
+            pendingAccessibilityCommand = command
+            accessibilityPromptReason = "To automate YouTube/browser/system controls, first enable Sagar-AI Accessibility Service."
+            showAccessibilityDialog = true
+            statusText = "One setup step needed: enable Sagar-AI Accessibility, then this action will resume."
+            return
+        }
+
         if (command.action == "call_number") {
             pendingCallCommand = command
             val possibleNumber = Regex("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{5,}\\d)(?!\\d)")
@@ -1315,14 +1342,37 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         return true
     }
 
+    private fun loadChatHistory(): List<Pair<String, String>> {
+        return try {
+            val rows = JSONArray(localState.getString("chat_history", "[]"))
+            (0 until rows.length()).mapNotNull { index ->
+                val row = rows.optJSONObject(index) ?: return@mapNotNull null
+                val user = row.optString("user").trim()
+                val assistant = row.optString("assistant").trim()
+                if (user.isBlank() || assistant.isBlank()) null else user to assistant
+            }.takeLast(20)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveChatHistory() {
+        val rows = JSONArray()
+        chatHistory.takeLast(20).forEach { (user, assistant) ->
+            rows.put(JSONObject().put("user", user).put("assistant", assistant))
+        }
+        localState.edit().putString("chat_history", rows.toString()).apply()
+    }
+
     private fun sendChatMessage() {
         val question = chatQuestion.trim()
         if (question.isBlank() || isChatBusy) return
-        if (handleWakeWordRename(question)) { chatHistory = chatHistory + (question to "Wake word updated to $wakeWord."); return }
-        if (isWakeWordSuggestionRequest(question)) { suggestAndSaveWakeWord(); chatHistory = chatHistory + (question to "You can call me $wakeWord."); return }
-        if (isStoryStopRequest(question)) { stopStoryPlayback(); chatHistory = chatHistory + (question to "Story playback stopped."); return }
+        if (handleWakeWordRename(question)) { chatHistory = (chatHistory + (question to "Wake word updated to $wakeWord.")).takeLast(20); saveChatHistory(); return }
+        if (isWakeWordSuggestionRequest(question)) { suggestAndSaveWakeWord(); chatHistory = (chatHistory + (question to "You can call me $wakeWord.")).takeLast(20); saveChatHistory(); return }
+        if (isStoryStopRequest(question)) { stopStoryPlayback(); chatHistory = (chatHistory + (question to "Story playback stopped.")).takeLast(20); saveChatHistory(); return }
         if (isStoryRequest(question)) {
-            chatHistory = chatHistory + (question to "Story generated below. Audio playback starts automatically.")
+            chatHistory = (chatHistory + (question to "Story generated below. Audio playback starts automatically.")).takeLast(20)
+            saveChatHistory()
             chatQuestion = ""
             generateAndTellStory(question)
             return
@@ -1337,7 +1387,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         lifecycleScope.launch {
             try {
                 val answer = aiBrain.askConversation(provider, apiKey, previous, question)
-                chatHistory = previous + (question to answer)
+                chatHistory = (previous + (question to answer)).takeLast(20)
+                saveChatHistory()
                 chatStatus = "Reply ready."
                 speak(answer)
             } catch (error: Exception) {
@@ -1537,6 +1588,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun fillSocialCaption(packageName: String, label: String) {
+        if (!isAccessibilityServiceEnabled()) {
+            accessibilityEnabled = false
+            accessibilityPromptReason = "Filling a caption in another app needs Sagar-AI Accessibility Service."
+            showAccessibilityDialog = true
+            workflowMessage = "Enable Sagar-AI Accessibility to fill this caption."
+            return
+        }
         workflowMessage = when {
             !accessibilityEnabled -> "Enable Sagar-AI Accessibility first."
             SagarAccessibilityService.fillCaptionInActiveApp(packageName, socialCaption.trim()) ->
@@ -1556,7 +1614,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
-        if (::secureKeyStore.isInitialized) accessibilityEnabled = isAccessibilityServiceEnabled()
+        if (::secureKeyStore.isInitialized) {
+            accessibilityEnabled = isAccessibilityServiceEnabled()
+            if (accessibilityEnabled) {
+                val pending = pendingAccessibilityCommand
+                if (pending != null) {
+                    pendingAccessibilityCommand = null
+                    showAccessibilityDialog = false
+                    window.decorView.post { executeAndroidAction(pending) }
+                }
+            }
+        }
         permissionRefresh++
     }
 
