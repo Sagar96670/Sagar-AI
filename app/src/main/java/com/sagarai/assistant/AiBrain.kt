@@ -48,10 +48,11 @@ class AiBrain {
         }
 
     private fun schemaProperties(openAi: Boolean): JSONObject {
-        val stringType = if (openAi) "string" else "STRING"
-        val integerType = if (openAi) "integer" else "INTEGER"
+        val stringType = if (openAi) "string" else "string"
+        val integerType = if (openAi) "integer" else "integer"
         val actionType = JSONObject().put("type", stringType).put("enum", actionNames())
-        val targetType = JSONObject().put("type", stringType).put("enum", JSONArray(listOf("general", "wifi", "accessibility")))
+        val targetType = JSONObject().put("type", stringType)
+            .put("enum", JSONArray(listOf("general", "wifi", "accessibility")))
         return JSONObject()
             .put("reply", JSONObject().put("type", stringType))
             .put("action", actionType)
@@ -66,7 +67,7 @@ class AiBrain {
             .put("type", "object")
             .put("additionalProperties", false)
             .put("properties", schemaProperties(true))
-            .put("required", JSONArray(listOf("reply", "action", "number", "value", "query", "target")))
+            .put("required", requiredFields())
         val format = JSONObject().put("type", "json_schema").put("name", "sagar_ai_command")
             .put("strict", true).put("schema", schema)
         val messages = JSONArray()
@@ -82,32 +83,85 @@ class AiBrain {
         return parseCommand(content)
     }
 
+    /**
+     * Gemini 3.8 uses the Interactions API. The request is stateless so voice
+     * transcripts are not retained as server-side interaction history.
+     */
     private fun askGemini(apiKey: String, transcript: String): AssistantCommand {
-        val properties = schemaProperties(false)
-        val responseSchema = JSONObject().put("type", "OBJECT").put("properties", properties)
-            .put("required", JSONArray(listOf("reply", "action", "number", "value", "query", "target")))
+        val responseSchema = JSONObject()
+            .put("type", "object")
+            .put("additionalProperties", false)
+            .put("properties", schemaProperties(false))
+            .put("required", requiredFields())
+
+        val prompt = buildString {
+            append(systemPrompt())
+            append("\n\nUser voice transcript:\n")
+            append(transcript)
+            append("\n\nReturn only the JSON object matching the supplied schema.")
+        }
+
+        val responseFormat = JSONArray().put(
+            JSONObject()
+                .put("type", "text")
+                .put("mime_type", "application/json")
+                .put("schema", responseSchema)
+        )
         val body = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt()))))
-            .put("contents", JSONArray().put(JSONObject().put("role", "user")
-                .put("parts", JSONArray().put(JSONObject().put("text", transcript)))))
-            .put("generationConfig", JSONObject().put("temperature", 0.2)
-                .put("responseMimeType", "application/json").put("responseSchema", responseSchema))
+            .put("model", GEMINI_MODEL)
+            .put("store", false)
+            .put("input", prompt)
+            .put("response_format", responseFormat)
+
         val request = Request.Builder()
-            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent")
-            .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
-            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-        val content = JSONObject(execute(request)).getJSONArray("candidates").getJSONObject(0)
-            .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
-        return parseCommand(content)
+            .url(GEMINI_INTERACTIONS_URL)
+            .header("x-goog-api-key", apiKey)
+            .header("Content-Type", "application/json")
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val response = JSONObject(execute(request))
+        val output = extractGeminiOutputText(response)
+        return parseCommand(output)
+    }
+
+    private fun extractGeminiOutputText(response: JSONObject): String {
+        // Some API revisions may expose output_text directly.
+        response.optString("output_text").takeIf { it.isNotBlank() }?.let { return it }
+
+        val steps = response.optJSONArray("steps")
+            ?: throw IOException("Gemini response did not contain interaction steps.")
+        val output = StringBuilder()
+        for (index in 0 until steps.length()) {
+            val step = steps.optJSONObject(index) ?: continue
+            if (step.optString("type") != "model_output") continue
+            val content = step.optJSONArray("content") ?: continue
+            for (partIndex in 0 until content.length()) {
+                val part = content.optJSONObject(partIndex) ?: continue
+                if (part.optString("type") == "text") {
+                    output.append(part.optString("text"))
+                }
+            }
+        }
+        return output.toString().trim().ifBlank {
+            throw IOException("Gemini completed the interaction but returned no text output.")
+        }
     }
 
     private fun execute(request: Request): String {
         client.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val detail = try { JSONObject(body).optJSONObject("error")?.optString("message") }
-                    catch (_: Exception) { null }
-                throw IOException(detail?.takeIf { it.isNotBlank() } ?: "AI request failed (HTTP ${response.code}).")
+                val detail = try {
+                    JSONObject(body).optJSONObject("error")?.optString("message")
+                        ?: JSONObject(body).optString("message")
+                } catch (_: Exception) {
+                    null
+                }
+                throw IOException(
+                    detail?.takeIf { it.isNotBlank() }
+                        ?: "AI request failed (HTTP ${response.code})."
+                )
             }
             if (body.isBlank()) throw IOException("AI provider returned an empty response.")
             return body
@@ -115,7 +169,7 @@ class AiBrain {
     }
 
     private fun parseCommand(raw: String): AssistantCommand {
-        val json = JSONObject(raw.trim())
+        val json = extractJsonObject(raw)
         val reply = json.optString("reply").trim()
         val action = json.optString("action", "none")
         val number = json.optString("number", "")
@@ -127,6 +181,57 @@ class AiBrain {
         require(target in ALLOWED_SETTINGS_TARGETS) { "AI returned an unsupported settings target." }
         return AssistantCommand(reply, action, number, value, query, target)
     }
+
+    /**
+     * Accepts a plain JSON object or a fenced/briefly wrapped JSON response,
+     * while respecting quoted braces and escaped quotes inside JSON strings.
+     */
+    private fun extractJsonObject(raw: String): JSONObject {
+        val text = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        try {
+            return JSONObject(text)
+        } catch (_: Exception) {
+            // Fall through to extracting the first balanced JSON object.
+        }
+
+        val start = text.indexOf('{')
+        if (start < 0) throw IOException("AI response did not contain a JSON command.")
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (index in start until text.length) {
+            val char = text[index]
+            if (inString) {
+                if (escaped) escaped = false
+                else if (char == '\\\\') escaped = true
+                else if (char == '"') inString = false
+            } else {
+                when (char) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            return try {
+                                JSONObject(text.substring(start, index + 1))
+                            } catch (error: Exception) {
+                                throw IOException("AI returned malformed JSON.", error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        throw IOException("AI returned an incomplete JSON command.")
+    }
+
+    private fun requiredFields() = JSONArray(
+        listOf("reply", "action", "number", "value", "query", "target")
+    )
 
     private fun systemPrompt() = """
         You are Sagar-AI, a helpful Android voice assistant. Understand Hindi and English.
@@ -145,6 +250,10 @@ class AiBrain {
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val GEMINI_MODEL = "gemini-3.8-flash"
+        private const val GEMINI_INTERACTIONS_URL =
+            "https://generativelanguage.googleapis.com/v1beta/interactions"
+
         val ALLOWED_ACTIONS = setOf(
             "open_youtube", "call_number", "set_volume", "set_brightness",
             "toggle_torch", "open_settings", "none"
