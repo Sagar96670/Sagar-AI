@@ -46,7 +46,7 @@ class AiBrain {
         .callTimeout(150, TimeUnit.SECONDS)
         .build()
 
-    suspend fun ask(provider: AiProvider, apiKey: String, transcript: String): AssistantCommand =
+    suspend fun ask(provider: AiProvider, apiKey: String, transcript: String, history: List<Pair<String, String>> = emptyList()): AssistantCommand =
         withContext(Dispatchers.IO) {
             require(transcript.isNotBlank()) { "I did not receive a voice transcript." }
             val localCommand = matchLocalIntent(transcript)
@@ -54,10 +54,10 @@ class AiBrain {
             when (provider) {
                 AiProvider.OPENAI -> {
                     require(apiKey.isNotBlank()) { "API key is missing. Open Settings to add it." }
-                    askOpenAi(apiKey, transcript)
+                    askOpenAi(apiKey, transcript, history)
                 }
                 AiProvider.GEMINI -> if (apiKey.isBlank()) localRuleBasedFallback(transcript)
-                    else askGemini(apiKey, transcript)
+                    else askGemini(apiKey, transcript, history)
             }
         }
 
@@ -157,7 +157,7 @@ class AiBrain {
             .put("target", targetType)
     }
 
-    private fun askOpenAi(apiKey: String, transcript: String): AssistantCommand {
+    private fun askOpenAi(apiKey: String, transcript: String, history: List<Pair<String, String>>): AssistantCommand {
         val schema = JSONObject()
             .put("type", "object")
             .put("additionalProperties", false)
@@ -167,7 +167,11 @@ class AiBrain {
             .put("strict", true).put("schema", schema)
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", systemPrompt()))
-            .put(JSONObject().put("role", "user").put("content", transcript))
+        history.takeLast(8).forEach { (user, assistant) ->
+            messages.put(JSONObject().put("role", "user").put("content", user))
+            messages.put(JSONObject().put("role", "assistant").put("content", assistant))
+        }
+        messages.put(JSONObject().put("role", "user").put("content", transcript))
         val body = JSONObject().put("model", "gpt-4o-mini").put("messages", messages)
             .put("response_format", JSONObject().put("type", "json_schema").put("json_schema", format))
         val request = Request.Builder().url("https://api.openai.com/v1/chat/completions")
@@ -182,10 +186,10 @@ class AiBrain {
      * Gemini 3.8 uses the Interactions API. The request is stateless so voice
      * transcripts are not retained as server-side interaction history.
      */
-    private fun askGemini(apiKey: String, transcript: String): AssistantCommand {
+    private fun askGemini(apiKey: String, transcript: String, history: List<Pair<String, String>>): AssistantCommand {
         val models = listOf(GEMINI_MODEL) + GEMINI_FALLBACK_MODELS
         for (model in models) {
-            try { return askGeminiModel(apiKey, transcript, model) }
+            try { return askGeminiModel(apiKey, transcript, model, history) }
             catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 // One bounded attempt per model; no fixed sleep/retry delay.
@@ -194,10 +198,14 @@ class AiBrain {
         return localRuleBasedFallback(transcript)
     }
 
-    private fun askGeminiModel(apiKey: String, transcript: String, model: String): AssistantCommand {
+    private fun askGeminiModel(apiKey: String, transcript: String, model: String, history: List<Pair<String, String>>): AssistantCommand {
         val responseSchema = JSONObject().put("type", "object").put("additionalProperties", false)
             .put("properties", schemaProperties(false)).put("required", requiredFields())
-        val prompt = systemPrompt() + "\n\nUser voice transcript:\n" + transcript +
+        val historyText = history.takeLast(8).joinToString("\n") { (user, assistant) ->
+            "Earlier user: $user\nEarlier Sagar-AI: $assistant"
+        }
+        val prompt = systemPrompt() + "\n\nRecent conversation context (may be empty):\n" + historyText +
+            "\n\nCurrent user voice transcript:\n" + transcript +
             "\n\nReturn only the JSON object matching the supplied schema."
         val responseFormat = JSONArray().put(JSONObject().put("type", "text")
             .put("mime_type", "application/json").put("schema", responseSchema))
@@ -468,7 +476,7 @@ class AiBrain {
     )
 
     private fun systemPrompt() = """
-        You are Sagar-AI, Sagar's friendly, helpful bhai-like Android assistant. Understand Hindi and English; speak naturally and warmly.
+        You are Sagar-AI, a smart, warm, natural Hindi/Hinglish conversation partner and practical Android helper. Speak like a thoughtful, friendly person in simple everyday Hindi/Hinglish, not stiff or robotic. Match the user's language and tone. Listen to recent conversation context, remember relevant details, and avoid asking for information the user already gave. Be honest about uncertainty, limits and failures; politely push back when an assumption is wrong or an action is impossible, and guide the user through practical next steps. Ask one clear follow-up only when essential.
         Return only the required JSON object and one short spoken sentence for reply.
         Never invent a phone number; copy only a number explicitly spoken by the user.
         For a call by contact name, put only the cleaned contact name in query and leave number blank; strip filler words (please, ko, ka, ki, call karo, phone lagao). If no real name or number remains, use action none and ask who to call; never create a call action with an empty/filler-only query;
@@ -482,7 +490,7 @@ class AiBrain {
         adjust_volume, set_brightness, set_torch, toggle_torch, open_settings, focus_search,
         scroll_screen, click_middle_result, play_pause, expand_quick_settings, expand_notifications,
         wifi_toggle, hotspot_settings, none.
-        Never claim an action succeeded.
+        Never claim an action succeeded. Never infer CALL from a bare mention of call/phone/dial, a quoted phrase, a negated request, or a sentence whose actual intent is to play/open/search something else.
     """.trimIndent()
 
     private fun actionNames() = JSONArray(ALLOWED_ACTIONS.toList())
