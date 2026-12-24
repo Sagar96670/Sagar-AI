@@ -111,7 +111,7 @@ class SagarAccessibilityService : AccessibilityService() {
         val results = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
         collectResultNodes(root, results)
         val ordered = results.sortedBy { it.first }
-        val selected = ordered.getOrNull(if (ordered.size > 2) 1 else 0)
+        val selected = ordered.getOrNull(ordered.size / 2)
         val clicked = selected?.let { clickNodeOrParent(it.second) } ?: false
         ordered.filter { it !== selected }.forEach { it.second.recycle() }
         return clicked
