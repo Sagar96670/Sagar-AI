@@ -40,11 +40,14 @@ class AiBrain {
 
     suspend fun ask(provider: AiProvider, apiKey: String, transcript: String): AssistantCommand =
         withContext(Dispatchers.IO) {
-            require(apiKey.isNotBlank()) { "API key is missing. Open Settings to add it." }
             require(transcript.isNotBlank()) { "I did not receive a voice transcript." }
             when (provider) {
-                AiProvider.OPENAI -> askOpenAi(apiKey, transcript)
-                AiProvider.GEMINI -> askGemini(apiKey, transcript)
+                AiProvider.OPENAI -> {
+                    require(apiKey.isNotBlank()) { "API key is missing. Open Settings to add it." }
+                    askOpenAi(apiKey, transcript)
+                }
+                AiProvider.GEMINI -> if (apiKey.isBlank()) localRuleBasedFallback(transcript)
+                    else askGemini(apiKey, transcript)
             }
         }
 
