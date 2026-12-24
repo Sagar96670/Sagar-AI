@@ -572,6 +572,134 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+
+    private fun requestMissedCallAccess() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            loadLastMissedCall()
+        } else {
+            callLogPermission.launch(Manifest.permission.READ_CALL_LOG)
+        }
+    }
+
+    private fun loadLastMissedCall() {
+        try {
+            val projection = arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE)
+            val cursor = contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                projection,
+                "${CallLog.Calls.TYPE}=?",
+                arrayOf(CallLog.Calls.MISSED_TYPE.toString()),
+                "${CallLog.Calls.DATE} DESC"
+            )
+            cursor?.use { rows ->
+                if (!rows.moveToFirst()) {
+                    missedCallDetails = ""
+                    missedSummary = "No missed calls found in the call log."
+                    localState.edit().putString("last_missed_summary", missedSummary).apply()
+                    workflowMessage = missedSummary
+                    return
+                }
+                val numberIndex = rows.getColumnIndex(CallLog.Calls.NUMBER)
+                val dateIndex = rows.getColumnIndex(CallLog.Calls.DATE)
+                val number = if (numberIndex >= 0) rows.getString(numberIndex).orEmpty() else "Unknown number"
+                val dateMillis = if (dateIndex >= 0) rows.getLong(dateIndex) else 0L
+                val time = if (dateMillis > 0L) DateFormat.getDateTimeInstance().format(Date(dateMillis)) else "Time unavailable"
+                missedCallDetails = "Missed call from $number at $time"
+                missedSummary = missedCallDetails
+                localState.edit().putString("last_missed_summary", missedSummary).apply()
+                workflowMessage = "Latest missed call loaded locally."
+            } ?: run {
+                workflowMessage = "Could not read the call log on this device."
+            }
+        } catch (_: SecurityException) {
+            workflowMessage = "Call-log permission was denied or revoked."
+        } catch (error: Exception) {
+            workflowMessage = "Missed-call lookup failed: ${error.localizedMessage ?: "Unknown error"}"
+        }
+    }
+
+    private fun summarizeMissedCall() {
+        val details = missedCallDetails
+        if (details.isBlank()) {
+            workflowMessage = "Read the latest missed call first."
+            return
+        }
+        val apiKey = secureKeyStore.readApiKey(selectedProvider)
+        if (apiKey.isNullOrBlank()) {
+            workflowMessage = "Add your $selectedProvider API key in Settings to create an AI brief."
+            return
+        }
+        isSummarizingCall = true
+        lifecycleScope.launch {
+            try {
+                val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
+                val command = aiBrain.ask(
+                    provider,
+                    apiKey,
+                    "Convert this missed-call detail into one short, neutral Hinglish reminder. Do not guess caller identity or intent. Detail: $details"
+                )
+                missedSummary = command.reply
+                localState.edit().putString("last_missed_summary", missedSummary).apply()
+                workflowMessage = "Hinglish missed-call brief saved on this device."
+                speak(command.reply)
+            } catch (error: Exception) {
+                workflowMessage = "AI brief failed: ${error.localizedMessage ?: "Request failed"}"
+            } finally {
+                isSummarizingCall = false
+            }
+        }
+    }
+
+    private fun generateSocialCaption() {
+        val apiKey = secureKeyStore.readApiKey(selectedProvider)
+        if (apiKey.isNullOrBlank()) {
+            workflowMessage = "Add your $selectedProvider API key in Settings first."
+            return
+        }
+        isGeneratingCaption = true
+        lifecycleScope.launch {
+            try {
+                val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
+                val command = aiBrain.ask(
+                    provider,
+                    apiKey,
+                    "Write one natural, engaging social media caption in Hinglish. Keep it concise, do not add fake facts, and return the caption as reply. Topic/context: ${socialCaption.ifBlank { heardText }}"
+                )
+                socialCaption = command.reply
+                workflowMessage = "AI caption draft ready. Review or edit before filling."
+            } catch (error: Exception) {
+                workflowMessage = "Caption generation failed: ${error.localizedMessage ?: "Request failed"}"
+            } finally {
+                isGeneratingCaption = false
+            }
+        }
+    }
+
+    private fun openWorkflowApp(packageName: String, label: String) {
+        try {
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+            if (launchIntent == null) {
+                workflowMessage = "$label is not installed or cannot be opened."
+                return
+            }
+            startActivity(launchIntent)
+            workflowMessage = "$label opened. Navigate to the search/composer screen, then use Fill."
+        } catch (error: Exception) {
+            workflowMessage = "Could not open $label: ${error.localizedMessage ?: "Unknown error"}"
+        }
+    }
+
+    private fun fillSocialCaption(packageName: String, label: String) {
+        workflowMessage = when {
+            !accessibilityEnabled -> "Enable Sagar-AI Accessibility first."
+            SagarAccessibilityService.fillCaptionInActiveApp(packageName, socialCaption.trim()) ->
+                "Caption filled in $label. Review it and tap Post/Share yourself."
+            else -> "Caption field not found. Open $label, navigate to its composer, then try again."
+        }
+    }
+
     private fun isAccessibilityServiceEnabled(): Boolean {
         val expected = ComponentName(this, SagarAccessibilityService::class.java).flattenToString()
         val enabled = Settings.Secure.getString(
