@@ -344,6 +344,37 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             color = Color(0xFF102235)
                         ) {
                             Column(Modifier.padding(16.dp)) {
+                                Text("ALWAYS-ON / PERMISSIONS SETUP", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
+                                Text("Complete the Android permissions. OEM Autostart/background controls vary by device.", color = Color(0xFF9DB7CC), fontSize = 11.sp)
+                                Spacer(Modifier.height(8.dp))
+                                Text("RECORD_AUDIO · " + if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) "Granted" else "Required", color = Color.White, fontSize = 12.sp)
+                                Text("READ_CONTACTS · " + if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) "Granted" else "Needed for contact calls", color = Color.White, fontSize = 12.sp)
+                                Text("CALL_PHONE · " + if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) "Granted" else "Needed for confirmed calls", color = Color.White, fontSize = 12.sp)
+                                Text("SYSTEM_ALERT_WINDOW · " + if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this@MainActivity)) "Granted" else "Optional wake banner", color = Color.White, fontSize = 12.sp)
+                                Text("Battery optimization · Open settings to exempt Sagar-AI if desired.", color = Color.White, fontSize = 12.sp)
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(onClick = {
+                                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE), 880)
+                                }, modifier = Modifier.fillMaxWidth()) { Text("REQUEST RUNTIME PERMISSIONS") }
+                                OutlinedButton(onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this@MainActivity)) {
+                                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                                    } else statusText = "Overlay permission is already enabled."
+                                }, modifier = Modifier.fillMaxWidth()) { Text("OPEN OVERLAY PERMISSION") }
+                                OutlinedButton(onClick = { openBatteryOptimizationSetup() }, modifier = Modifier.fillMaxWidth()) { Text("BATTERY OPTIMIZATION SETTINGS") }
+                                OutlinedButton(onClick = {
+                                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                                }, modifier = Modifier.fillMaxWidth()) { Text("APP INFO · AUTOSTART / BACKGROUND") }
+                                Text("Honest wake status: Android SpeechRecognizer is not a dedicated zero-gap hardware DSP hotword engine like Hey Google. Sagar-AI uses a foreground service and short recognition windows with cooldowns; OEM battery/autostart restrictions can still pause it.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF102235)
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -816,6 +847,18 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun openBatteryOptimizationSetup() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            statusText = "Battery optimization exemption is not needed on this Android version."
+            return
+        }
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+
     private fun requestNotificationPermissionAndStartWake() {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -971,16 +1014,25 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun processTranscript(transcript: String) {
         markSessionActivity()
+        if (handlePendingCallConfirmation(transcript)) return
+        val wasCallClarification = pendingCallClarification
+        // A fresh utterance must never inherit a previous contact/number or stale pending-call state.
+        pendingCallCommand = null
+        pendingCallNumber = ""
+        pendingCallName = ""
+        pendingCallClarification = false
         if (handleWakeWordRename(transcript)) return
         if (isWakeWordSuggestionRequest(transcript)) { suggestAndSaveWakeWord(); return }
         if (isStoryStopRequest(transcript)) { stopStoryPlayback(); return }
         if (storyText.isNotBlank()) { statusText = "Story is playing. Say Ruko to stop."; scheduleStoryStopListening(); return }
         if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, main sleeping mode mein ja raha hoon."); return }
         if (isStoryRequest(transcript)) { generateAndTellStory(transcript); return }
-        if (handlePendingCallConfirmation(transcript)) return
-        if (pendingCallClarification) {
-            pendingCallClarification = false
-            executeAndroidAction(AssistantCommand("Checking the clarified contact.", "call_number", query = transcript.trim()))
+        if (wasCallClarification) {
+            val cleanName = cleanContactName(transcript)
+            if (cleanName.isBlank()) {
+                statusText = "Kise call karna hai? Contact ka poora naam ya phone number boliye. No contact search was started."
+                speak(statusText)
+            } else executeAndroidAction(AssistantCommand("Checking the clarified contact.", "call_number", query = cleanName))
             return
         }
         val apiKey = secureKeyStore.readApiKey(selectedProvider)
@@ -993,10 +1045,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 speak(command.reply)
                 executeAndroidAction(command)
             } catch (error: Exception) {
-                statusText = "AI error: ${error.localizedMessage ?: "Request failed"}"
-                jsonLog = JSONObject()
-                    .put("error", error.localizedMessage ?: "Unknown error")
-                    .toString(2)
+                statusText = "AI error: " + (error.localizedMessage ?: "Request failed")
+                jsonLog = JSONObject().put("error", error.localizedMessage ?: "Unknown error").toString(2)
             } finally {
                 resumeJarvisWakeServiceAfterCommand()
                 if (activeSession && !isListening && textToSpeech?.isSpeaking != true) scheduleFollowUpListen(500L)
@@ -1004,11 +1054,32 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun cleanContactName(raw: String): String {
+        var value = raw.trim().replace(Regex("[,;:.!?]+$"), "").trim()
+        repeat(5) {
+            val before = value
+            value = value.replace(Regex("(?i)^\\s*(?:please\\s+)?(?:call|phone|dial)\\s+"), "")
+                .replace(Regex("(?i)\\s+(?:(?:please\\s*)?(?:call\\s+karo|phone\\s+lagao|phone\\s+karo|dial\\s+karo|call|phone|dial)|ko|ka|ki|please|karo|kar\\s+do)\\s*$"), "")
+                .replace(Regex("^(?:कॉल|फोन)\\s*"), "")
+                .replace(Regex("\\s+(?:को|का|की|कॉल\\s+करो|फोन\\s+लगाओ|प्लीज|कृपया)$"), "").trim()
+            if (before == value) return@repeat
+        }
+        val filler = setOf("call", "phone", "dial", "please", "ko", "ka", "ki", "karo", "kar do", "call karo", "phone lagao", "phone karo", "कॉल", "फोन", "को", "का", "की", "करो", "लगाओ", "कृपया", "प्लीज")
+        return value.takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in filler }.orEmpty()
+    }
+
     private fun executeAndroidAction(command: AssistantCommand) {
         if (command.action == "call_number") {
             pendingCallCommand = command
             val possibleNumber = Regex("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{5,}\\d)(?!\\d)")
                 .find(command.number.ifBlank { command.query })?.value
+            if (possibleNumber == null && cleanContactName(command.query).isBlank()) {
+                pendingCallCommand = null
+                pendingCallClarification = true
+                statusText = "Kise call karna hai? Contact ka poora naam ya phone number boliye. No contact search was started."
+                speak(statusText)
+                return
+            }
             if (possibleNumber == null &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
             ) {
@@ -1056,7 +1127,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun resolveCallAndConfirm(command: AssistantCommand) {
         val spokenNumber = Regex("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{5,}\\d)(?!\\d)")
             .find(command.number.ifBlank { command.query })?.value
-        val contactName = command.query.trim()
+        val contactName = cleanContactName(command.query)
         val number = spokenNumber?.filter { it.isDigit() || it == '+' }.orEmpty()
         if (number.any { it.isDigit() }) {
             askCallConfirmation(number, number)
