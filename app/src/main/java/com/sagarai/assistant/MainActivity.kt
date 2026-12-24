@@ -80,6 +80,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var statusText by mutableStateOf("Sagar-AI systems ready")
     private var jsonLog by mutableStateOf("{ }")
     private var isListening by mutableStateOf(false)
+    private var activeSession by mutableStateOf(false)
+    private var storyText by mutableStateOf("")
+    private var storyStatus by mutableStateOf("")
+    private var storyBusy by mutableStateOf(false)
+    private val sessionHandler = Handler(Looper.getMainLooper())
+    private var lastSessionActivity = 0L
+    private val sessionTimeout = Runnable { if (activeSession && System.currentTimeMillis() - lastSessionActivity >= 120000L) sleepActiveSession() }
+    private val followUpRunnable = Runnable { if (activeSession && System.currentTimeMillis() - lastSessionActivity < 120000L && !isListening && textToSpeech?.isSpeaking != true) requestOrStartListening() }
     private var alwaysListen by mutableStateOf(false)
     private var pendingWakeEnable = false
     private var showSettings by mutableStateOf(false)
@@ -225,7 +233,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     }
                     override fun onError(error: Int) {
                         isListening = false
-                        statusText = "Speech error ($error). Please try again."
+                        if (activeSession) { statusText = "Active — 2m timeout · retrying"; scheduleFollowUpListen(2500L) }
+                        else statusText = "Speech error ($error). Please try again."
                     }
                     override fun onResults(results: Bundle?) {
                         isListening = false
@@ -234,6 +243,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             ?.firstOrNull()
                         if (!result.isNullOrBlank()) {
                             heardText = result
+                            markSessionActivity()
                             processTranscript(result)
                         } else {
                             statusText = "I couldn't understand. Please try again."
@@ -700,6 +710,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                 Text(statusText, color = Color(0xFF54D6FF), fontSize = 14.sp)
                                 Spacer(Modifier.height(12.dp))
                                 Text(heardText, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                        if (activeSession) Text("Active — 2m timeout", color = Color(0xFF69E6A6), fontSize = 12.sp)
+                        if (storyText.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text("STORY", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
+                            Text(storyText, color = Color.White, fontSize = 14.sp)
+                            Text(storyStatus, color = Color(0xFF9DB7CC), fontSize = 11.sp)
+                            TextButton(onClick = { speakStory(storyText) }) { Text("RETRY STORY VOICE") }
+                        }
                             }
                         }
                         Spacer(Modifier.height(18.dp))
@@ -754,11 +772,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun handleWakeIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(JarvisWakeService.EXTRA_WAKE_WORD, false) == true) {
             intent.removeExtra(JarvisWakeService.EXTRA_WAKE_WORD)
-            statusText = "Jarvis detected. Listening for your command…"
-            Handler(Looper.getMainLooper()).postDelayed({
-                speak("Hello Sagar, bataiye kya karna hai?")
-                Handler(Looper.getMainLooper()).postDelayed({ requestOrStartListening() }, 2200L)
-            }, 650L)
+            beginActiveSession()
+            statusText = "Active — 2m timeout"
+            Handler(Looper.getMainLooper()).postDelayed({ speak("Hello Sagar, bataiye kya karna hai?") }, 350L)
         }
     }
 
@@ -781,6 +797,64 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun beginActiveSession() {
+        activeSession = true
+        markSessionActivity()
+        try { startService(Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_ACTIVE_SESSION)) } catch (_: Exception) { }
+    }
+    private fun markSessionActivity() {
+        if (!activeSession) return
+        lastSessionActivity = System.currentTimeMillis()
+        sessionHandler.removeCallbacks(sessionTimeout)
+        sessionHandler.postDelayed(sessionTimeout, 120000L)
+        statusText = "Active — 2m timeout"
+    }
+    private fun scheduleFollowUpListen(delay: Long) {
+        if (!activeSession || isFinishing) return
+        sessionHandler.removeCallbacks(followUpRunnable)
+        sessionHandler.postDelayed(followUpRunnable, delay)
+    }
+    private fun sleepActiveSession() {
+        activeSession = false
+        isListening = false
+        sessionHandler.removeCallbacks(sessionTimeout)
+        sessionHandler.removeCallbacks(followUpRunnable)
+        try { speechRecognizer?.cancel() } catch (_: Exception) { }
+        try { startService(Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_SLEEP_SESSION)) } catch (_: Exception) { }
+        statusText = "Sleeping — say Hey Jarvis"
+    }
+    private fun generateAndTellStory(request: String) {
+        if (storyBusy) return
+        storyBusy = true
+        storyText = ""
+        storyStatus = "Kahani likh raha hoon…"
+        lifecycleScope.launch {
+            try {
+                val key = secureKeyStore.readApiKey(selectedProvider)
+                val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
+                val generated = if (!key.isNullOrBlank()) aiBrain.askConversation(provider, key, emptyList(), "Write a complete short Hindi/Hinglish story in 120-180 words with a clear ending. Return only the story. Request: " + request) else localShortStory()
+                storyText = generated.trim().ifBlank { localShortStory() }
+                storyStatus = "Story ready · sentence-by-sentence voice playback"
+                speakStory(storyText)
+            } catch (_: Exception) {
+                storyText = localShortStory()
+                storyStatus = "AI unavailable · local story fallback · retry voice below"
+                speakStory(storyText)
+            } finally { storyBusy = false }
+        }
+    }
+    private fun localShortStory() = "Ek gaon mein Meera naam ki ladki rehti thi. Ek din use raste mein ek zakhmi chidiya mili. Meera use ghar le aayi, paani diya aur uske pankh par marham lagaya. Kuch din baad chidiya phir se udne lagi. Meera ne use khule aasman mein chhod diya. Agli subah uske aangan mein kai chidiyaen aakar chahchahane lagi. Meera samajh gayi ki daya kabhi bekaar nahi jaati. Chhoti si madad bhi kisi ki zindagi badal sakti hai."
+    private fun speakStory(story: String) {
+        val engine = textToSpeech
+        if (engine == null) { storyStatus = "TTS not ready · story text remains visible."; return }
+        val parts = splitForSpeech(story)
+        engine.stop()
+        parts.forEachIndexed { index, part ->
+            if (engine.speak(part, if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "story-" + index) == TextToSpeech.ERROR) storyStatus = "TTS error · story text visible; tap retry."
+        }
+        markSessionActivity()
+    }
+
     private fun resumeJarvisWakeServiceAfterCommand() {
         if (alwaysListen && localState.getBoolean("always_listen", false) &&
             !localState.getBoolean("jarvis_listener_paused", false)) {
@@ -792,6 +866,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun processTranscript(transcript: String) {
+        markSessionActivity()
+        if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, Jarvis sleeping."); return }
+        if (Regex("(?i)\\b(story|kahani)\\b|कहानी").containsMatchIn(transcript)) { generateAndTellStory(transcript); return }
         if (handlePendingCallConfirmation(transcript)) return
         if (pendingCallClarification) {
             pendingCallClarification = false
@@ -814,6 +891,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     .toString(2)
             } finally {
                 resumeJarvisWakeServiceAfterCommand()
+                if (activeSession && !isListening && textToSpeech?.isSpeaking != true) scheduleFollowUpListen(500L)
             }
         }
     }
@@ -1247,7 +1325,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(message: String) {
-        val engine = textToSpeech ?: return
+        val engine = textToSpeech ?: run { if (activeSession) scheduleFollowUpListen(2500L); return }
         val chunks = splitForSpeech(message)
         if (chunks.isEmpty()) return
         engine.stop()
@@ -1288,10 +1366,25 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) applyTtsPreferences()
+        if (status == TextToSpeech.SUCCESS) {
+            applyTtsPreferences()
+            textToSpeech?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) { }
+                override fun onDone(utteranceId: String?) {
+                    runOnUiThread { if (activeSession) { markSessionActivity(); scheduleFollowUpListen(500L) } }
+                }
+                override fun onError(utteranceId: String?) {
+                    runOnUiThread {
+                        if (storyText.isNotBlank()) storyStatus = "TTS playback failed · story text is visible; retry voice."
+                        if (activeSession) scheduleFollowUpListen(2500L)
+                    }
+                }
+            })
+        } else if (storyText.isNotBlank()) storyStatus = "TTS unavailable · story text remains visible."
     }
 
     override fun onDestroy() {
+        sessionHandler.removeCallbacksAndMessages(null)
         speechRecognizer?.destroy()
         speechRecognizer = null
         textToSpeech?.stop()
