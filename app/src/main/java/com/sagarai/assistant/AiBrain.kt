@@ -226,6 +226,7 @@ class AiBrain {
         val normalized = transcript.trim().lowercase(Locale.ROOT)
         val number = Regex("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{7,}\\d)(?!\\d)").find(transcript)?.value.orEmpty()
         val asksCall = listOf("call", "phone", "dial", "कॉल", "फोन लग", "फोन करो", "मिला दो").any { normalized.contains(it) }
+        val youtubeSearch = Regex("(?i)(?:search youtube for|youtube search for)\\s+(.+)$").find(transcript)
         return when {
             asksCall && number.isNotBlank() -> AssistantCommand("Call request received. I will verify the number before dialing.", "call_number", number = number)
             asksCall -> {
@@ -256,9 +257,7 @@ class AiBrain {
                 ).replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
                 AssistantCommand("Android safe close fallback ke saath $app handle kar raha hoon.", "close_app", query = app)
             }
-            Regex("(?i)(?:search youtube for|youtube search for)\\s+(.+)$").find(transcript)?.groupValues?.getOrNull(1)?.let { query ->
-                AssistantCommand("Searching YouTube for $query.", "focus_search", query = query.trim(), target = "youtube")
-            } != null -> Regex("(?i)(?:search youtube for|youtube search for)\\s+(.+)$").find(transcript)!!.groupValues[1].let { AssistantCommand("Searching YouTube for $it.", "focus_search", query = it.trim(), target = "youtube") }
+            youtubeSearch != null -> AssistantCommand("Searching YouTube for ${youtubeSearch.groupValues[1]}.", "focus_search", query = youtubeSearch.groupValues[1].trim(), target = "youtube")
             listOf("youtube search box", "focus youtube search").any { normalized.contains(it) } -> AssistantCommand("Focusing YouTube search.", "focus_search", target = "youtube")
             listOf("pause youtube", "play pause", "resume video", "वीडियो रोक", "वीडियो चलाओ").any { normalized.contains(it) } -> AssistantCommand("Tapping media play/pause.", "play_pause")
             listOf("middle result", "second result", "beech wala result").any { normalized.contains(it) } -> AssistantCommand("Trying the middle visible result.", "click_middle_result", target = if (normalized.contains("chrome")) "chrome" else "youtube")
