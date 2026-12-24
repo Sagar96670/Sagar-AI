@@ -179,7 +179,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (granted && command != null) requestCallPhonePermission(command)
         else {
             pendingCallCommand = null
-            statusText = "Contacts permission denied. I cannot look up that contact; say the full phone number instead."
+            pendingCallClarification = true
+            statusText = "Contacts permission denied. Say the full phone number to continue, or enable Contacts permission in Android Settings."
             speak(statusText)
         }
     }
