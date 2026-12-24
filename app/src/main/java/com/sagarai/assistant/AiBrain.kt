@@ -300,7 +300,7 @@ class AiBrain {
             listOf("hotspot", "mobile hotspot").any { normalized.contains(it) } -> AssistantCommand("Opening hotspot settings.", "hotspot_settings")
             listOf("wifi on", "wifi off", "wi-fi on", "wi-fi off", "toggle wifi").any { normalized.contains(it) } -> AssistantCommand("Opening Internet controls.", "wifi_toggle")
             listOf("search chrome", "chrome search", "browser search").any { normalized.contains(it) } -> {
-                val query = transcript.substringAfter(Regex("(?i)(search chrome|chrome search|browser search)"), "").trim()
+                val query = Regex("(?i)(?:search chrome|chrome search|browser search)\\s*(.*)$").find(transcript)?.groupValues?.getOrNull(1)?.trim().orEmpty()
                 AssistantCommand("Focusing Chrome search.", "focus_search", query = query, target = "chrome")
             }
             listOf("youtube search box", "focus youtube search").any { normalized.contains(it) } -> AssistantCommand("Focusing YouTube search.", "focus_search", target = "youtube")
