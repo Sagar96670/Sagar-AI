@@ -9,6 +9,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 enum class AiProvider { OPENAI, GEMINI }
@@ -88,43 +89,68 @@ class AiBrain {
      * transcripts are not retained as server-side interaction history.
      */
     private fun askGemini(apiKey: String, transcript: String): AssistantCommand {
-        val responseSchema = JSONObject()
-            .put("type", "object")
-            .put("additionalProperties", false)
-            .put("properties", schemaProperties(false))
-            .put("required", requiredFields())
-
-        val prompt = buildString {
-            append(systemPrompt())
-            append("\n\nUser voice transcript:\n")
-            append(transcript)
-            append("\n\nReturn only the JSON object matching the supplied schema.")
+        val models = listOf(GEMINI_MODEL) + GEMINI_FALLBACK_MODELS
+        for ((modelIndex, model) in models.withIndex()) {
+            val attempts = if (modelIndex == 0) PRIMARY_RETRY_DELAYS_MS.size + 1 else 1
+            for (attempt in 0 until attempts) {
+                try { return askGeminiModel(apiKey, transcript, model) }
+                catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    val retryAllowed = modelIndex == 0 && attempt < attempts - 1 && isTransientGeminiFailure(error)
+                    if (retryAllowed) Thread.sleep(PRIMARY_RETRY_DELAYS_MS[attempt]) else break
+                }
+            }
         }
-
-        val responseFormat = JSONArray().put(
-            JSONObject()
-                .put("type", "text")
-                .put("mime_type", "application/json")
-                .put("schema", responseSchema)
-        )
-        val body = JSONObject()
-            .put("model", GEMINI_MODEL)
-            .put("store", false)
-            .put("input", prompt)
-            .put("response_format", responseFormat)
-
-        val request = Request.Builder()
-            .url(GEMINI_INTERACTIONS_URL)
-            .header("x-goog-api-key", apiKey)
-            .header("Content-Type", "application/json")
-            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        val response = JSONObject(execute(request))
-        val output = extractGeminiOutputText(response)
-        return parseCommand(output)
+        return localRuleBasedFallback(transcript)
     }
 
+    private fun askGeminiModel(apiKey: String, transcript: String, model: String): AssistantCommand {
+        val responseSchema = JSONObject().put("type", "object").put("additionalProperties", false)
+            .put("properties", schemaProperties(false)).put("required", requiredFields())
+        val prompt = systemPrompt() + "\n\nUser voice transcript:\n" + transcript +
+            "\n\nReturn only the JSON object matching the supplied schema."
+        val responseFormat = JSONArray().put(JSONObject().put("type", "text")
+            .put("mime_type", "application/json").put("schema", responseSchema))
+        val body = JSONObject().put("model", model).put("store", false)
+            .put("input", prompt).put("response_format", responseFormat)
+        val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
+            .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+        return parseCommand(extractGeminiOutputText(JSONObject(execute(request))))
+    }
+
+    private fun isTransientGeminiFailure(error: Exception): Boolean {
+        val message = error.message.orEmpty().lowercase(Locale.ROOT)
+        return listOf("http 429", "http 503", "http 500", "http 502", "http 504",
+            "overload", "high demand", "temporarily busy", "resource exhausted", "rate limit", "try again")
+            .any { message.contains(it) }
+    }
+
+    private fun localRuleBasedFallback(transcript: String): AssistantCommand {
+        val normalized = transcript.trim().lowercase(Locale.ROOT)
+        val number = Regex("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{7,}\\d)(?!\\d)").find(transcript)?.value.orEmpty()
+        val asksCall = listOf("call", "phone", "dial", "कॉल", "फोन लग", "फोन करो", "मिला दो").any { normalized.contains(it) }
+        return when {
+            asksCall && number.isNotBlank() -> AssistantCommand("Local mode: call command taiyar hai.", "call_number", number = number)
+            listOf("youtube", "यूट्यूब").any { normalized.contains(it) } -> {
+                val query = Regex("(?i)(?:youtube|यूट्यूब)(?:\\s+(?:par|pe|में|me|search|सर्च))?\\s+(.+)$").find(transcript)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                AssistantCommand("Local mode: YouTube command taiyar hai.", "open_youtube", query = query)
+            }
+            listOf("volume", "आवाज़", "आवाज", "वॉल्यूम").any { normalized.contains(it) } -> {
+                val n = Regex("\\b(\\d{1,3})\\b").find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (n == null) AssistantCommand("Volume percentage boliye.", "none") else AssistantCommand("Local volume command.", "set_volume", value = n.coerceIn(0,100))
+            }
+            listOf("brightness", "screen light", "ब्राइटनेस").any { normalized.contains(it) } -> {
+                val n = Regex("\\b(\\d{1,3})\\b").find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (n == null) AssistantCommand("Brightness percentage boliye.", "none") else AssistantCommand("Local brightness command.", "set_brightness", value = n.coerceIn(1,100))
+            }
+            listOf("torch", "flashlight", "flash light", "टॉर्च", "फ्लैशलाइट").any { normalized.contains(it) } -> AssistantCommand("Local torch command.", "toggle_torch")
+            listOf("wifi settings", "wi-fi settings", "वाईफाई सेटिंग").any { normalized.contains(it) } -> AssistantCommand("Opening Wi-Fi settings.", "open_settings", target = "wifi")
+            listOf("accessibility settings", "accessibility", "एक्सेसिबिलिटी").any { normalized.contains(it) } -> AssistantCommand("Opening Accessibility settings.", "open_settings", target = "accessibility")
+            listOf("settings", "सेटिंग्स").any { normalized.contains(it) } -> AssistantCommand("Opening Android Settings.", "open_settings")
+            else -> AssistantCommand("Gemini unavailable. Local mode could not safely understand that request.", "none")
+        }
+    }
     private fun extractGeminiOutputText(response: JSONObject): String {
         // Some API revisions may expose output_text directly.
         response.optString("output_text").takeIf { it.isNotBlank() }?.let { return it }
@@ -159,8 +185,8 @@ class AiBrain {
                     null
                 }
                 throw IOException(
-                    detail?.takeIf { it.isNotBlank() }
-                        ?: "AI request failed (HTTP ${response.code})."
+                    "AI request failed (HTTP " + response.code + "): " +
+                        (detail?.takeIf { it.isNotBlank() } ?: "No provider error detail.")
                 )
             }
             if (body.isBlank()) throw IOException("AI provider returned an empty response.")
@@ -251,6 +277,8 @@ class AiBrain {
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val GEMINI_MODEL = "gemini-3.8-flash"
+        private val GEMINI_FALLBACK_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+        private val PRIMARY_RETRY_DELAYS_MS = longArrayOf(450L, 900L)
         private const val GEMINI_INTERACTIONS_URL =
             "https://generativelanguage.googleapis.com/v1beta/interactions"
 
