@@ -83,6 +83,73 @@ class SagarAccessibilityService : AccessibilityService() {
         return setNodeText(node, query)
     }
 
+    fun focusSearchBox(expectedPackage: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != expectedPackage) return false
+        val node = findNode(root) { candidate ->
+            candidate.isEditable && candidate.isEnabled && (
+                candidate.hintText?.toString()?.contains("search", true) == true ||
+                candidate.contentDescription?.toString()?.contains("search", true) == true ||
+                candidate.text?.toString()?.contains("search", true) == true
+            )
+        } ?: findSingleEditable(root) ?: return false
+        return try {
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) || node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } finally { node.recycle() }
+    }
+
+    fun scrollForeground(direction: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val action = if (direction.equals("up", true)) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        return root.performAction(action)
+    }
+
+    fun clickMiddleResult(expectedPackage: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != expectedPackage) return false
+        val results = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        collectResultNodes(root, results)
+        val ordered = results.sortedBy { it.first }
+        val selected = ordered.getOrNull(if (ordered.size > 2) 1 else 0)
+        val clicked = selected?.let { clickNodeOrParent(it.second) } ?: false
+        ordered.filter { it !== selected }.forEach { it.second.recycle() }
+        return clicked
+    }
+
+    private fun collectResultNodes(node: AccessibilityNodeInfo, output: MutableList<Pair<Int, AccessibilityNodeInfo>>) {
+        if (node.isVisibleToUser && node.isEnabled && node.isClickable) {
+            val label = listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).joinToString(" ").trim()
+            val lower = label.lowercase()
+            val ad = listOf("sponsored", "advertisement", "install", "promoted", "reels", "shorts").any { lower.contains(it) } ||
+                lower == "ad" || lower.startsWith("ad ·")
+            if (label.length >= 8 && !ad) {
+                val bounds = android.graphics.Rect()
+                node.getBoundsInScreen(bounds)
+                output.add(bounds.top to AccessibilityNodeInfo.obtain(node))
+            }
+        }
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            collectResultNodes(child, output)
+            child.recycle()
+        }
+    }
+
+    fun playPauseForegroundMedia(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val node = findNode(root) { candidate ->
+            val label = listOfNotNull(candidate.text?.toString(), candidate.contentDescription?.toString())
+                .joinToString(" ").lowercase()
+            candidate.isEnabled && candidate.isClickable &&
+                (label.contains("play") || label.contains("pause") || label.contains("play/pause"))
+        } ?: return false
+        return clickNodeOrParent(node)
+    }
+
+    fun expandQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+    fun expandNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+
     /** Fill a caption field only; intentionally does not click Share/Post/Publish. */
     fun fillComposerCaption(expectedPackage: String, caption: String): Boolean {
         if (caption.isBlank()) return false
@@ -280,5 +347,12 @@ class SagarAccessibilityService : AccessibilityService() {
 
         fun fillCaptionInActiveApp(expectedPackage: String, caption: String): Boolean =
             activeInstance?.fillComposerCaption(expectedPackage, caption) == true
+
+        fun focusSearchInActiveApp(expectedPackage: String): Boolean = activeInstance?.focusSearchBox(expectedPackage) == true
+        fun scrollActiveApp(direction: String): Boolean = activeInstance?.scrollForeground(direction) == true
+        fun clickMiddleActiveResult(expectedPackage: String): Boolean = activeInstance?.clickMiddleResult(expectedPackage) == true
+        fun playPauseActiveMedia(): Boolean = activeInstance?.playPauseForegroundMedia() == true
+        fun expandQuickSettingsPanel(): Boolean = activeInstance?.expandQuickSettings() == true
+        fun expandNotificationPanel(): Boolean = activeInstance?.expandNotifications() == true
     }
 }
