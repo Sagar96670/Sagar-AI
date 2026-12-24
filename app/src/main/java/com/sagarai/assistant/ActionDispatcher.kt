@@ -73,6 +73,29 @@ class ActionDispatcher(private val context: Context) {
                 activity.window.attributes = attributes
                 "Sagar-AI screen brightness set to $percent%"
             }
+            "adjust_volume" -> {
+                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val maximum = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                val next = when (command.query.lowercase(Locale.ROOT)) {
+                    "up" -> (current + 1).coerceAtMost(maximum)
+                    "down" -> (current - 1).coerceAtLeast(0)
+                    else -> current
+                }
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                if (next > current) "Volume increased" else if (next < current) "Volume decreased" else "Volume unchanged"
+            }
+            "set_torch" -> {
+                val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                val cameraId = cameraManager.cameraIdList.firstOrNull { id ->
+                    cameraManager.getCameraCharacteristics(id)
+                        .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                } ?: throw IllegalStateException("This device does not have a camera flash.")
+                val enabled = command.value != 0
+                cameraManager.setTorchMode(cameraId, enabled)
+                torchState = enabled
+                if (enabled) "Torch turned on" else "Torch turned off"
+            }
             "toggle_torch" -> {
                 val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
                 val cameraId = cameraManager.cameraIdList.firstOrNull { id ->
