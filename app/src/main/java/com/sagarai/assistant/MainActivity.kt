@@ -314,7 +314,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("ALWAYS LISTEN (JARVIS)", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Text("ALWAYS LISTEN ($wakeWord)", color = Color.White, fontWeight = FontWeight.Bold)
                                     Text("Keep the wake-word listener active with a persistent notification.", color = Color(0xFF9DB7CC), fontSize = 11.sp)
                                 }
                                 Switch(
@@ -329,7 +329,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                             } else requestNotificationPermissionAndStartWake()
                                         } else {
                                             stopService(Intent(this@MainActivity, JarvisWakeService::class.java))
-                                            statusText = "Jarvis Always Listen disabled."
+                                            statusText = "Wake-word listening disabled."
                                         }
                                     }
                                 )
@@ -814,11 +814,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun startJarvisWakeService() {
         try {
             ContextCompat.startForegroundService(this, Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_RESUME))
-            statusText = "Jarvis Always Listen is active."
+            statusText = "Wake-word listener is active ($wakeWord)."
         } catch (error: Exception) {
             alwaysListen = false
             localState.edit().putBoolean("always_listen", false).apply()
-            statusText = "Could not start Jarvis listener: " + (error.localizedMessage ?: "Permission or system restriction")
+            statusText = "Could not start wake-word listener: " + (error.localizedMessage ?: "Permission or system restriction")
         }
     }
 
@@ -847,7 +847,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         sessionHandler.removeCallbacks(storyStopListenRunnable)
         try { speechRecognizer?.cancel() } catch (_: Exception) { }
         try { startService(Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_SLEEP_SESSION)) } catch (_: Exception) { }
-        statusText = "Sleeping — say Hey Jarvis"
+        statusText = "Sleeping — say $wakeWord"
     }
     private fun isStoryRequest(text: String): Boolean = Regex("(?i)\\b(story|kahani)\\b|कहानी|किस्सा").containsMatchIn(text)
 
@@ -929,7 +929,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun handleWakeWordRename(text: String): Boolean {
         val match = Regex("(?i)(?:ab main tumhe|main tumhe|tumhara naam|tumhe)\\s+([\\p{L}][\\p{L}0-9_-]{1,23})(?:\\s+(?:bulaunga|bulaungi|bulaunga|hai|kahunga|kahungi))?").find(text) ?: return false
         val candidate = match.groupValues[1].trim().lowercase(Locale.ROOT)
-        if (candidate in setOf("kis", "kya", "kaise", "please", "hello", "hey", "jarvis")) return false
+        if (candidate in setOf("kis", "kya", "kaise", "please", "hello", "hey")) return false
         saveWakeWord(candidate)
         speak("Theek hai Sagar, ab mera naam $candidate hai. Purana wake word band ho gaya.")
         return true
