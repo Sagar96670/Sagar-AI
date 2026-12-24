@@ -108,10 +108,11 @@ class SagarAccessibilityService : AccessibilityService() {
             compareByDescending<Pair<Int, AccessibilityNodeInfo>> { it.first }
                 .thenBy { candidate -> android.graphics.Rect().also { candidate.second.getBoundsInScreen(it) }.top }
         )
-        for ((index, candidate) in sorted.withIndex()) {
-            val clicked = clickNodeOrParent(candidate.second)
-            sorted.filterIndexed { i, _ -> i != index }.forEach { it.second.recycle() }
-            if (clicked) return true
+        for (candidate in sorted) {
+            if (clickNodeOrParent(candidate.second)) {
+                sorted.filter { it !== candidate }.forEach { it.second.recycle() }
+                return true
+            }
         }
         return false
     }
@@ -128,7 +129,7 @@ class SagarAccessibilityService : AccessibilityService() {
             val blocked = listOf("sponsored", "sponsor", "advertisement", "install", "reels", "shorts")
                 .any { Regex("(^|[^a-z])" + Regex.escape(it) + "([^a-z]|$)").containsMatchIn(lower) } ||
                 lower == "ad" || lower.startsWith("ad ·") || lower.startsWith("ad,") ||
-                lower.contains("watch now") || lower.contains("watch on")
+                lower == "watch" || lower.startsWith("watch ") || lower.contains("watch now") || lower.contains("watch on")
             val blockedAncestor = hasBlockedVideoAncestor(node)
             val tokens = query.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
                 .filter { it.length >= 2 }.distinct()
@@ -161,7 +162,7 @@ class SagarAccessibilityService : AccessibilityService() {
             while (parent != null && depth++ < 7) {
                 val text = listOfNotNull(parent.text?.toString(), parent.contentDescription?.toString())
                     .joinToString(" ").lowercase()
-                val blocked = listOf("sponsored", "advertisement", "install", "reels", "shorts", "watch now")
+                val blocked = listOf("sponsored", "advertisement", "install", "reels", "shorts", "watch now", "watch later")
                     .any { text.contains(it) } || Regex("(^|[^a-z])ad([^a-z]|$)").containsMatchIn(text)
                 if (blocked) return true
                 val next = parent.parent
