@@ -1028,7 +1028,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (storyText.isNotBlank()) { statusText = "Story is playing. Say Ruko to stop."; scheduleStoryStopListening(); return }
         if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, main sleeping mode mein ja raha hoon."); return }
         if (isStoryRequest(transcript)) { generateAndTellStory(transcript); return }
-        val startsAnotherIntent = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set)\\b|\\byoutube\\b.*\\b(?:play|search|par)\\b|\\b(?:chalao|bajao|kholo|khol do)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ)").containsMatchIn(transcript)
+        val startsAnotherIntent = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set|what|who|when|how|weather|news|time|volume|brightness|wifi|hotspot|settings|tell|story)\\b|\\byoutube\\b.*\\b(?:play|search|par)\\b|\\b(?:chalao|bajao|kholo|khol do)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ|मौसम|समय)").containsMatchIn(transcript)
         if (wasCallClarification && !startsAnotherIntent) {
             val cleanName = cleanContactName(transcript)
             if (cleanName.isBlank()) {
@@ -1208,20 +1208,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun handlePendingCallConfirmation(transcript: String): Boolean {
         if (pendingCallNumber.isBlank()) return false
         val answer = transcript.trim().lowercase(Locale.ROOT)
-        val isDifferentCommand = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set)\\b|\\byoutube\\b.*\\b(?:play|search|par)\\b|\\b(?:chalao|bajao|kholo|khol do)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ)").containsMatchIn(transcript)
-        if (isDifferentCommand) {
+        val yes = listOf("yes", "yeah", "confirm", "haan", "हां", "हाँ", "कर दो", "call karo").any { answer == it || answer.startsWith("$it ") }
+        val no = listOf("no", "cancel", "nahi", "नहीं", "ना", "मत करो").any { answer == it || answer.startsWith("$it ") }
+        if (!yes && !no) {
+            // Any non-confirmation utterance is a fresh command, not a reason to stay stuck in call mode.
             pendingCallNumber = ""
             pendingCallName = ""
             pendingCallCommand = null
             pendingCallClarification = false
             return false
-        }
-        val yes = listOf("yes", "yeah", "confirm", "haan", "हां", "हाँ", "कर दो", "call karo").any { answer == it || answer.startsWith("$it ") }
-        val no = listOf("no", "cancel", "nahi", "नहीं", "ना", "मत करो").any { answer == it || answer.startsWith("$it ") }
-        if (!yes && !no) {
-            statusText = "Please say yes to place the call or no to cancel."
-            speak(statusText)
-            return true
         }
         val number = pendingCallNumber
         val name = pendingCallName
@@ -1244,7 +1239,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 .put("number", number).put("execution", result).toString(2)
             speak(result)
         } catch (error: Exception) {
-            statusText = "Call failed: ${error.localizedMessage ?: "Unknown error"}. No silent retry was attempted."
+            statusText = "Call failed: " + (error.localizedMessage ?: "Unknown error") + ". No silent retry was attempted."
             speak(statusText)
         }
         return true
