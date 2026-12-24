@@ -115,6 +115,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var isGeneratingCaption by mutableStateOf(false)
     private var isSummarizingCall by mutableStateOf(false)
     private var voiceSpeed by mutableStateOf(0.88f)
+    private var voicePitch by mutableStateOf(0.98f)
     private var ttsHindi by mutableStateOf(true)
     private var chatQuestion by mutableStateOf("")
     private var chatHistory by mutableStateOf(listOf<Pair<String, String>>())
@@ -214,6 +215,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         selectedProvider = secureKeyStore.getProvider()
         busyMode = localState.getBoolean("busy_mode", false)
         voiceSpeed = localState.getFloat("tts_voice_speed", 0.88f).coerceIn(0.85f, 0.92f)
+        voicePitch = localState.getFloat("tts_voice_pitch", 0.98f).coerceIn(0.90f, 1.10f)
         ttsHindi = localState.getBoolean("tts_hindi_locale", true)
         wakeWord = localState.getString(JarvisWakeService.KEY_WAKE_WORD, "jarvis") ?: "jarvis"
         alwaysListen = localState.getBoolean("always_listen", false)
@@ -680,6 +682,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                     Spacer(Modifier.height(12.dp))
                                     Text("VOICE OUTPUT", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
                                     Text("Voice Speed: ${String.format(Locale.US, "%.2f", voiceSpeed)}×", color = Color.White, fontSize = 13.sp)
+                                    Text("Voice Pitch: ${String.format(Locale.US, "%.2f", voicePitch)}×", color = Color.White, fontSize = 13.sp)
+                                    Slider(
+                                        value = voicePitch,
+                                        onValueChange = { value ->
+                                            voicePitch = value
+                                            localState.edit().putFloat("tts_voice_pitch", value).apply()
+                                            applyTtsPreferences()
+                                        },
+                                        valueRange = 0.90f..1.10f,
+                                        steps = 7
+                                    )
                                     Slider(
                                         value = voiceSpeed,
                                         onValueChange = { value ->
@@ -1463,7 +1476,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun applyTtsPreferences() {
         val engine = textToSpeech ?: return
         engine.setSpeechRate(voiceSpeed.coerceIn(0.85f, 0.92f))
-        engine.setPitch(0.98f)
+        engine.setPitch(voicePitch.coerceIn(0.90f, 1.10f))
         val language = if (ttsHindi) "hi" else "en"
         val preferred = engine.voices.orEmpty().filter { it.locale.language == language }
             .sortedWith(compareByDescending<Voice> { it.locale.country == "IN" }.thenByDescending { !it.isNetworkConnectionRequired }.thenByDescending { it.quality })
