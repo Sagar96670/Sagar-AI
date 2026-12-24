@@ -914,6 +914,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         storyText = ""
         storyStatus = "Story stopped."
         statusText = "Story playback stopped."
+        if (activeSession) scheduleFollowUpListen(500L)
     }
 
     private fun isStoryStopRequest(text: String) = Regex("(?i)\\b(ruko|ruk jao|mat sunao|stop story|band karo|bas)\\b|रुको|रुक जाओ|मत सुनाओ|बंद करो").containsMatchIn(text)
