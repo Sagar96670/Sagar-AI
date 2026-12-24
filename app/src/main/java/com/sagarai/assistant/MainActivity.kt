@@ -1060,14 +1060,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         var value = raw.trim().replace(Regex("[,;:.!?]+$"), "").trim()
         repeat(5) {
             val before = value
-            value = value.replace(Regex("(?i)^\\s*(?:please\\s+)?(?:call|phone|dial)\\s+"), "")
-                .replace(Regex("(?i)^\\s*(?:please\\s+)?(?:call\\s+karo|phone\\s+lagao|phone\\s+karo|dial\\s+karo|please)\\s+"), "")
-                .replace(Regex("(?i)\\s+(?:(?:please\\s*)?(?:call\\s+karo|phone\\s+lagao|phone\\s+karo|dial\\s+karo|call|phone|dial)|ko|ka|ki|please|karo|kar\\s+do)\\s*$"), "")
+            value = value.replace(Regex("(?i)^\\s*(?:please\\s+)?(?:call|phone|dial)\\s+(?:karo|kar do|lagao|lagana)\\s*"), "")
+                .replace(Regex("(?i)^\\s*please\\s+"), "")
+                .replace(Regex("(?i)^\\s*(?:call|phone|dial)\\s+"), "")
+                .replace(Regex("(?i)\\s+(?:(?:please\\s*)?(?:call\\s+karo|phone\\s+lagao|phone\\s+karo|dial\\s+karo|call|phone|dial)|ko|ka|ki|please|karo|kar\\s+do|lagao|lagana)\\s*$"), "")
                 .replace(Regex("^(?:कॉल|फोन)\\s*"), "")
                 .replace(Regex("\\s+(?:को|का|की|कॉल\\s+करो|फोन\\s+लगाओ|प्लीज|कृपया)$"), "").trim()
             if (before == value) return@repeat
         }
-        val filler = setOf("call", "phone", "dial", "please", "ko", "ka", "ki", "karo", "kar do", "call karo", "phone lagao", "phone karo", "कॉल", "फोन", "को", "का", "की", "करो", "लगाओ", "कृपया", "प्लीज")
+        val filler = setOf("call", "phone", "dial", "please", "ko", "ka", "ki", "karo", "kar do", "lagao", "lagana", "call karo", "phone lagao", "phone karo", "कॉल", "फोन", "को", "का", "की", "करो", "लगाओ", "कृपया", "प्लीज")
         return value.takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in filler }.orEmpty()
     }
 
