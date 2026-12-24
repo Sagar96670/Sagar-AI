@@ -4,6 +4,9 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.provider.CallLog
 import android.hardware.camera2.CameraManager
 import android.os.Bundle
@@ -17,6 +20,7 @@ import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,15 +49,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Locale
+import java.io.ByteArrayOutputStream
 import java.text.DateFormat
 import java.util.Date
 import android.provider.Settings
@@ -87,6 +98,27 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var workflowMessage by mutableStateOf("")
     private var isGeneratingCaption by mutableStateOf(false)
     private var isSummarizingCall by mutableStateOf(false)
+    private var voiceSpeed by mutableStateOf(0.88f)
+    private var ttsHindi by mutableStateOf(true)
+    private var chatQuestion by mutableStateOf("")
+    private var chatHistory by mutableStateOf(listOf<Pair<String, String>>())
+    private var chatStatus by mutableStateOf("")
+    private var isChatBusy by mutableStateOf(false)
+    private var photoEditPrompt by mutableStateOf("")
+    private var photoEditMessage by mutableStateOf("")
+    private var selectedPhotoUri by mutableStateOf<Uri?>(null)
+    private var selectedPhotoBitmap by mutableStateOf<ImageBitmap?>(null)
+    private var editedPhotoBitmap by mutableStateOf<ImageBitmap?>(null)
+    private var isEditingPhoto by mutableStateOf(false)
+
+    private val photoPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        selectedPhotoUri = uri
+        selectedPhotoBitmap = uri?.let { decodePhotoPreview(it) }
+        editedPhotoBitmap = null
+        photoEditMessage = if (uri == null) "No photo selected." else
+            if (selectedPhotoBitmap != null) "Photo selected. Add an editing instruction."
+            else "Could not preview this photo. Please choose another image."
+    }
 
     private val audioPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -147,6 +179,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         actionDispatcher = ActionDispatcher(this)
         selectedProvider = secureKeyStore.getProvider()
         busyMode = localState.getBoolean("busy_mode", false)
+        voiceSpeed = localState.getFloat("tts_voice_speed", 0.88f).coerceIn(0.85f, 0.92f)
+        ttsHindi = localState.getBoolean("tts_hindi_locale", true)
         alwaysListen = localState.getBoolean("always_listen", false)
         missedSummary = localState.getString("last_missed_summary", "No missed-call summary recorded yet.")
             ?: "No missed-call summary recorded yet."
@@ -427,6 +461,85 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             color = Color(0xFF102235)
                         ) {
                             Column(Modifier.padding(16.dp)) {
+                                Text("CONVERSATIONAL CHAT", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
+                                Text("Ask anything naturally. Chat replies never execute phone actions.", color = Color(0xFF9DB7CC), fontSize = 11.sp)
+                                Spacer(Modifier.height(8.dp))
+                                chatHistory.takeLast(6).forEach { (question, answer) ->
+                                    Text("You: $question", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Spacer(Modifier.height(3.dp))
+                                    Text("Sagar-AI: $answer", color = Color(0xFFB9E8FF), fontSize = 13.sp)
+                                    Spacer(Modifier.height(10.dp))
+                                }
+                                OutlinedTextField(
+                                    value = chatQuestion,
+                                    onValueChange = { chatQuestion = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Ask a question") },
+                                    placeholder = { Text("Explain something, brainstorm, or just chat…") },
+                                    minLines = 2
+                                )
+                                Button(
+                                    onClick = { sendChatMessage() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = chatQuestion.isNotBlank() && !isChatBusy
+                                ) { Text(if (isChatBusy) "THINKING…" else "SEND CHAT MESSAGE") }
+                                if (chatStatus.isNotBlank()) Text(chatStatus, color = Color(0xFF9DB7CC), fontSize = 11.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF102235)
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text("PHOTO EDITING · GEMINI", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
+                                Text("Choose a photo and describe the edit. Image output depends on your Gemini key and model access.", color = Color(0xFF9DB7CC), fontSize = 11.sp)
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = { photoPicker.launch("image/*") },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text(if (selectedPhotoBitmap == null) "CHOOSE PHOTO FROM GALLERY" else "CHANGE PHOTO") }
+                                selectedPhotoBitmap?.let { bitmap ->
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("Selected photo", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    Image(bitmap = bitmap, contentDescription = "Selected photo",
+                                        modifier = Modifier.fillMaxWidth().height(190.dp), contentScale = ContentScale.Fit)
+                                }
+                                OutlinedTextField(
+                                    value = photoEditPrompt,
+                                    onValueChange = { photoEditPrompt = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Editing prompt") },
+                                    placeholder = { Text("e.g. Make this a cinematic golden-hour portrait…") },
+                                    minLines = 2
+                                )
+                                OutlinedButton(
+                                    onClick = { photoEditPrompt = heardText },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = heardText.isNotBlank()
+                                ) { Text("USE LAST VOICE TRANSCRIPT AS PROMPT") }
+                                Button(
+                                    onClick = { editSelectedPhoto() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = selectedPhotoUri != null && photoEditPrompt.isNotBlank() && !isEditingPhoto
+                                ) { Text(if (isEditingPhoto) "EDITING PHOTO…" else "EDIT PHOTO WITH GEMINI") }
+                                editedPhotoBitmap?.let { bitmap ->
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("Edited result", color = Color(0xFF8FE6C2), fontWeight = FontWeight.SemiBold)
+                                    Image(bitmap = bitmap, contentDescription = "Gemini edited photo preview",
+                                        modifier = Modifier.fillMaxWidth().height(220.dp), contentScale = ContentScale.Fit)
+                                }
+                                if (photoEditMessage.isNotBlank()) Text(photoEditMessage, color = Color(0xFF9DB7CC), fontSize = 11.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF102235)
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
                                 Text("ACCESSIBILITY SERVICE", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(5.dp))
                                 Text(
@@ -516,6 +629,37 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                         color = Color(0xFF9DB7CC),
                                         fontSize = 11.sp
                                     )
+                                    Spacer(Modifier.height(18.dp))
+                                    Text("VOICE OUTPUT", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
+                                    Text("Voice Speed: ${String.format(Locale.US, "%.2f", voiceSpeed)}×", color = Color.White, fontSize = 13.sp)
+                                    Slider(
+                                        value = voiceSpeed,
+                                        onValueChange = { value ->
+                                            voiceSpeed = value
+                                            localState.edit().putFloat("tts_voice_speed", value).apply()
+                                            applyTtsPreferences()
+                                        },
+                                        valueRange = 0.85f..0.92f,
+                                        steps = 6
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("Hindi / Hinglish voice", color = Color.White, fontWeight = FontWeight.Medium)
+                                            Text("Turn off to prefer English (India).", color = Color(0xFF9DB7CC), fontSize = 10.sp)
+                                        }
+                                        Switch(
+                                            checked = ttsHindi,
+                                            onCheckedChange = { enabled ->
+                                                ttsHindi = enabled
+                                                localState.edit().putBoolean("tts_hindi_locale", enabled).apply()
+                                                applyTtsPreferences()
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             Spacer(Modifier.height(18.dp))
@@ -685,6 +829,91 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+
+    private fun sendChatMessage() {
+        val question = chatQuestion.trim()
+        if (question.isBlank() || isChatBusy) return
+        val apiKey = secureKeyStore.readApiKey(selectedProvider)
+        if (apiKey.isNullOrBlank()) { chatStatus = "Add your $selectedProvider API key in Settings first."; return }
+        val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
+        val previous = chatHistory
+        chatQuestion = ""
+        isChatBusy = true
+        chatStatus = "Sagar-AI is thinking…"
+        lifecycleScope.launch {
+            try {
+                val answer = aiBrain.askConversation(provider, apiKey, previous, question)
+                chatHistory = previous + (question to answer)
+                chatStatus = "Reply ready."
+                speak(answer)
+            } catch (error: Exception) {
+                chatQuestion = question
+                chatStatus = "Chat failed: ${error.localizedMessage ?: "Request failed"}"
+            } finally { isChatBusy = false }
+        }
+    }
+
+    private fun decodePhotoPreview(uri: Uri): ImageBitmap? = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 1200) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) } ?: return null
+        bitmap.asImageBitmap()
+    } catch (_: Exception) { null }
+
+    private fun preparePhotoForUpload(uri: Uri): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Could not read the selected image." }
+        var sample = 1
+        while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 1600) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            ?: throw IllegalArgumentException("Could not decode the selected image.")
+        return ByteArrayOutputStream().use { output ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
+            bitmap.recycle()
+            output.toByteArray()
+        }
+    }
+
+    private fun editSelectedPhoto() {
+        val uri = selectedPhotoUri ?: run { photoEditMessage = "Choose a photo first."; return }
+        if (!selectedProvider.equals("Gemini", ignoreCase = true)) {
+            photoEditMessage = "Photo editing currently uses Gemini image-capable models. Select Gemini in Settings and save a Gemini API key."
+            return
+        }
+        val apiKey = secureKeyStore.readApiKey("Gemini")
+        if (apiKey.isNullOrBlank()) {
+            photoEditMessage = "Save your Gemini API key in Settings first. Your existing encrypted key storage is used."
+            return
+        }
+        val prompt = photoEditPrompt.trim()
+        if (prompt.isBlank()) { photoEditMessage = "Describe the change you want to make."; return }
+        isEditingPhoto = true
+        editedPhotoBitmap = null
+        photoEditMessage = "Uploading photo and generating the edit…"
+        lifecycleScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { preparePhotoForUpload(uri) }
+                val result = aiBrain.editPhoto(apiKey, bytes, "image/jpeg", prompt)
+                val bitmap = withContext(Dispatchers.Default) {
+                    BitmapFactory.decodeByteArray(result.imageBytes, 0, result.imageBytes.size)?.asImageBitmap()
+                } ?: throw IllegalStateException("Gemini returned an image that Android could not preview.")
+                editedPhotoBitmap = bitmap
+                photoEditMessage = result.message
+            } catch (error: Exception) {
+                val detail = error.localizedMessage ?: "Unknown error"
+                photoEditMessage = if (detail.contains("HTTP 400") || detail.contains("HTTP 404") ||
+                    detail.contains("not support", ignoreCase = true) || detail.contains("image output", ignoreCase = true))
+                    "This Gemini key/model may not have image-edit access. Try an image-generation-enabled Gemini model/key. Details: $detail"
+                else "Photo edit failed: $detail"
+            } finally { isEditingPhoto = false }
+        }
+    }
 
     private fun requestMissedCallAccess() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) ==
@@ -858,17 +1087,48 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(message: String) {
-        textToSpeech?.stop()
-        textToSpeech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "sagar-ai-tts")
+        val engine = textToSpeech ?: return
+        val chunks = splitForSpeech(message)
+        if (chunks.isEmpty()) return
+        engine.stop()
+        chunks.forEachIndexed { index, chunk ->
+            engine.speak(chunk, if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
+                null, "sagar-ai-tts-$index")
+        }
+    }
+
+    private fun splitForSpeech(message: String): List<String> {
+        val sentences = message.trim().split(Regex("(?<=[.!?।])\\s+")).filter { it.isNotBlank() }
+        val chunks = mutableListOf<String>()
+        sentences.forEach { sentence ->
+            if (sentence.length <= 190) chunks.add(sentence)
+            else {
+                var current = StringBuilder()
+                sentence.split(Regex("\\s+")).forEach { word ->
+                    if (current.isNotEmpty() && current.length + word.length + 1 > 190) {
+                        chunks.add(current.toString())
+                        current = StringBuilder()
+                    }
+                    if (current.isNotEmpty()) current.append(' ')
+                    current.append(word)
+                }
+                if (current.isNotEmpty()) chunks.add(current.toString())
+            }
+        }
+        return chunks
+    }
+
+    private fun applyTtsPreferences() {
+        val engine = textToSpeech ?: return
+        engine.setSpeechRate(voiceSpeed.coerceIn(0.85f, 0.92f))
+        engine.setPitch(0.98f)
+        val locale = if (ttsHindi) Locale.forLanguageTag("hi-IN") else Locale.forLanguageTag("en-IN")
+        val result = engine.setLanguage(locale)
+        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) engine.setLanguage(Locale.US)
     }
 
     override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            val result = textToSpeech?.setLanguage(Locale("hi", "IN"))
-            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                textToSpeech?.setLanguage(Locale.US)
-            }
-        }
+        if (status == TextToSpeech.SUCCESS) applyTtsPreferences()
     }
 
     override fun onDestroy() {
