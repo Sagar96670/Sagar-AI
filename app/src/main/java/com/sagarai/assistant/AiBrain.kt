@@ -14,6 +14,8 @@ import java.util.concurrent.TimeUnit
 
 enum class AiProvider { OPENAI, GEMINI }
 
+data class PhotoEditResult(val message: String, val imageBytes: ByteArray, val mimeType: String)
+
 data class AssistantCommand(
     val reply: String,
     val action: String,
@@ -37,6 +39,12 @@ class AiBrain {
         .readTimeout(7, TimeUnit.SECONDS)
         .writeTimeout(4, TimeUnit.SECONDS)
         .build()
+    private val longRequestClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(150, TimeUnit.SECONDS)
+        .build()
 
     suspend fun ask(provider: AiProvider, apiKey: String, transcript: String): AssistantCommand =
         withContext(Dispatchers.IO) {
@@ -51,6 +59,87 @@ class AiBrain {
                 AiProvider.GEMINI -> if (apiKey.isBlank()) localRuleBasedFallback(transcript)
                     else askGemini(apiKey, transcript)
             }
+        }
+
+    /** Chat-only path: it returns prose and never parses or dispatches device actions. */
+    suspend fun askConversation(provider: AiProvider, apiKey: String, history: List<Pair<String, String>>, question: String): String =
+        withContext(Dispatchers.IO) {
+            require(apiKey.isNotBlank()) { "Add your $provider API key in Settings to use Chat." }
+            require(question.isNotBlank()) { "Type a question first." }
+            val answer = when (provider) {
+                AiProvider.OPENAI -> {
+                    val messages = JSONArray().put(JSONObject().put("role", "system").put(
+                        "content", "You are Sagar-AI, a friendly conversational assistant. Reply naturally in Hindi, Hinglish or English matching the user. Be clear, accurate and concise. This is chat-only: never output device actions or claim to have changed anything."
+                    ))
+                    history.takeLast(8).forEach { (user, assistant) ->
+                        messages.put(JSONObject().put("role", "user").put("content", user))
+                        messages.put(JSONObject().put("role", "assistant").put("content", assistant))
+                    }
+                    messages.put(JSONObject().put("role", "user").put("content", question))
+                    val body = JSONObject().put("model", "gpt-4o-mini").put("messages", messages).put("max_tokens", 700)
+                    val request = Request.Builder().url("https://api.openai.com/v1/chat/completions")
+                        .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
+                        .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+                    JSONObject(execute(request, longRequestClient)).getJSONArray("choices")
+                        .getJSONObject(0).getJSONObject("message").getString("content").trim()
+                }
+                AiProvider.GEMINI -> {
+                    val prompt = buildString {
+                        append("You are Sagar-AI, a friendly conversational assistant. Answer naturally in the user's language (Hindi, Hinglish or English), with useful explanations and concise paragraphs. This is chat-only: do not output JSON or device actions, and never claim to have changed anything.\n\n")
+                        history.takeLast(8).forEach { (user, assistant) ->
+                            append("User: ").append(user).append("\nAssistant: ").append(assistant).append("\n")
+                        }
+                        append("User: ").append(question).append("\nAssistant:")
+                    }
+                    val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
+                        .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
+                        .post(JSONObject().put("model", GEMINI_MODEL).put("store", false).put("input", prompt)
+                            .toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+                    extractGeminiOutputText(JSONObject(execute(request, longRequestClient)))
+                }
+            }
+            answer.ifBlank { throw IOException("The AI returned an empty chat reply.") }
+        }
+
+    /** Attempts Gemini image editing; unsupported key/model access is reported to the UI. */
+    suspend fun editPhoto(apiKey: String, imageBytes: ByteArray, mimeType: String, prompt: String): PhotoEditResult =
+        withContext(Dispatchers.IO) {
+            require(apiKey.isNotBlank()) { "Select Gemini and save a Gemini API key in Settings for photo editing." }
+            require(imageBytes.isNotEmpty()) { "The selected photo could not be read." }
+            require(prompt.isNotBlank()) { "Describe how you want to edit the photo." }
+            val parts = JSONArray()
+                .put(JSONObject().put("text", "Edit the supplied image according to this instruction: $prompt. Return the edited image itself. Preserve the main subject unless the instruction says otherwise."))
+                .put(JSONObject().put("inline_data", JSONObject()
+                    .put("mime_type", mimeType)
+                    .put("data", android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP))))
+            val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("TEXT").put("IMAGE")))
+            val request = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/$IMAGE_MODEL:generateContent")
+                .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
+                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+            val response = JSONObject(execute(request, longRequestClient))
+            val candidates = response.optJSONArray("candidates")
+                ?: throw IOException("This Gemini key/model did not return image output. Try an image-generation-enabled Gemini model.")
+            var message = ""
+            var imageData: ByteArray? = null
+            var outputMime = "image/png"
+            for (i in 0 until candidates.length()) {
+                val content = candidates.optJSONObject(i)?.optJSONObject("content") ?: continue
+                val outputParts = content.optJSONArray("parts") ?: continue
+                for (j in 0 until outputParts.length()) {
+                    val part = outputParts.optJSONObject(j) ?: continue
+                    if (part.has("text")) message = part.optString("text")
+                    val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
+                    if (inline != null && inline.has("data")) {
+                        imageData = android.util.Base64.decode(inline.getString("data"), android.util.Base64.DEFAULT)
+                        outputMime = inline.optString("mimeType", inline.optString("mime_type", "image/png"))
+                    }
+                }
+            }
+            PhotoEditResult(message.ifBlank { "Edited image generated successfully." },
+                imageData ?: throw IOException("Gemini replied but did not return an edited image. The selected model or API key may not support image output."),
+                outputMime)
         }
 
     private fun schemaProperties(openAi: Boolean): JSONObject {
@@ -204,8 +293,8 @@ class AiBrain {
         }
     }
 
-    private fun execute(request: Request): String {
-        client.newCall(request).execute().use { response ->
+    private fun execute(request: Request, httpClient: OkHttpClient = client): String {
+        httpClient.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val detail = try {
@@ -308,6 +397,7 @@ class AiBrain {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val GEMINI_MODEL = "gemini-3.8-flash"
         private val GEMINI_FALLBACK_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+        private const val IMAGE_MODEL = "gemini-2.5-flash-image"
         private const val GEMINI_INTERACTIONS_URL =
             "https://generativelanguage.googleapis.com/v1beta/interactions"
 
