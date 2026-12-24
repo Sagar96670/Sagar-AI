@@ -1208,6 +1208,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun handlePendingCallConfirmation(transcript: String): Boolean {
         if (pendingCallNumber.isBlank()) return false
         val answer = transcript.trim().lowercase(Locale.ROOT)
+        val isDifferentCommand = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ)").containsMatchIn(transcript)
+        if (isDifferentCommand) {
+            pendingCallNumber = ""
+            pendingCallName = ""
+            pendingCallCommand = null
+            pendingCallClarification = false
+            return false
+        }
         val yes = listOf("yes", "yeah", "confirm", "haan", "हां", "हाँ", "कर दो", "call karo").any { answer == it || answer.startsWith("$it ") }
         val no = listOf("no", "cancel", "nahi", "नहीं", "ना", "मत करो").any { answer == it || answer.startsWith("$it ") }
         if (!yes && !no) {
