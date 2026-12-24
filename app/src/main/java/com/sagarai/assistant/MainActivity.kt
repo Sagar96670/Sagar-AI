@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var missedSummary by mutableStateOf("No missed-call summary recorded yet.")
     private var missedSummaryInput by mutableStateOf("")
     private var accessibilityEnabled by mutableStateOf(false)
+    private var permissionRefresh by mutableStateOf(0)
     private var missedCallDetails by mutableStateOf("")
     private var zomatoQuery by mutableStateOf("")
     private var socialCaption by mutableStateOf("")
@@ -347,11 +348,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                 Text("ALWAYS-ON / PERMISSIONS SETUP", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
                                 Text("Complete the Android permissions. OEM Autostart/background controls vary by device.", color = Color(0xFF9DB7CC), fontSize = 11.sp)
                                 Spacer(Modifier.height(8.dp))
-                                Text("RECORD_AUDIO · " + if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) "Granted" else "Required", color = Color.White, fontSize = 12.sp)
+                                Text("RECORD_AUDIO · " + if (permissionRefresh >= 0 && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) "Granted" else "Required", color = Color.White, fontSize = 12.sp)
                                 Text("READ_CONTACTS · " + if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) "Granted" else "Needed for contact calls", color = Color.White, fontSize = 12.sp)
                                 Text("CALL_PHONE · " + if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) "Granted" else "Needed for confirmed calls", color = Color.White, fontSize = 12.sp)
                                 Text("SYSTEM_ALERT_WINDOW · " + if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this@MainActivity)) "Granted" else "Optional wake banner", color = Color.White, fontSize = 12.sp)
-                                Text("Battery optimization · Open settings to exempt Sagar-AI if desired.", color = Color.White, fontSize = 12.sp)
+                                Text("Battery optimization · " + if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) "Exempt" else "Not exempt (optional)", color = Color.White, fontSize = 12.sp)
                                 Spacer(Modifier.height(8.dp))
                                 OutlinedButton(onClick = {
                                     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE), 880)
@@ -1027,7 +1028,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (storyText.isNotBlank()) { statusText = "Story is playing. Say Ruko to stop."; scheduleStoryStopListening(); return }
         if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, main sleeping mode mein ja raha hoon."); return }
         if (isStoryRequest(transcript)) { generateAndTellStory(transcript); return }
-        if (wasCallClarification) {
+        val startsAnotherIntent = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ)").containsMatchIn(transcript)
+        if (wasCallClarification && !startsAnotherIntent) {
             val cleanName = cleanContactName(transcript)
             if (cleanName.isBlank()) {
                 statusText = "Kise call karna hai? Contact ka poora naam ya phone number boliye. No contact search was started."
@@ -1059,6 +1061,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         repeat(5) {
             val before = value
             value = value.replace(Regex("(?i)^\\s*(?:please\\s+)?(?:call|phone|dial)\\s+"), "")
+                .replace(Regex("(?i)^\\s*(?:please\\s+)?(?:call\\s+karo|phone\\s+lagao|phone\\s+karo|dial\\s+karo|please)\\s+"), "")
                 .replace(Regex("(?i)\\s+(?:(?:please\\s*)?(?:call\\s+karo|phone\\s+lagao|phone\\s+karo|dial\\s+karo|call|phone|dial)|ko|ka|ki|please|karo|kar\\s+do)\\s*$"), "")
                 .replace(Regex("^(?:कॉल|फोन)\\s*"), "")
                 .replace(Regex("\\s+(?:को|का|की|कॉल\\s+करो|फोन\\s+लगाओ|प्लीज|कृपया)$"), "").trim()
@@ -1480,6 +1483,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     override fun onResume() {
         super.onResume()
         if (::secureKeyStore.isInitialized) accessibilityEnabled = isAccessibilityServiceEnabled()
+        permissionRefresh++
     }
 
     private fun requestOrStartListening() {
