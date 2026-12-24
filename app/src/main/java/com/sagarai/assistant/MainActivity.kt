@@ -1,6 +1,7 @@
 package com.sagarai.assistant
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
@@ -29,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
@@ -47,6 +49,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
+import android.provider.Settings
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var speechRecognizer: SpeechRecognizer? = null
@@ -64,6 +67,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var apiKeyInput by mutableStateOf("")
     private var settingsMessage by mutableStateOf("")
     private var pendingTorchCommand: AssistantCommand? = null
+    private var pendingCallCommand: AssistantCommand? = null
+    private val localState by lazy { getSharedPreferences("sagar_ai_local_state", MODE_PRIVATE) }
+    private var busyMode by mutableStateOf(false)
+    private var missedSummary by mutableStateOf("No missed-call summary recorded yet.")
+    private var missedSummaryInput by mutableStateOf("")
+    private var accessibilityEnabled by mutableStateOf(false)
 
     private val audioPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -81,11 +90,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         else if (!granted) statusText = "Camera permission denied; torch action was not run."
     }
 
+    private val callPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val command = pendingCallCommand
+        pendingCallCommand = null
+        if (granted && command != null) executeAndroidAction(command)
+        else if (!granted) statusText = "Phone permission denied; call was not placed."
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         secureKeyStore = SecureKeyStore(this)
         actionDispatcher = ActionDispatcher(this)
         selectedProvider = secureKeyStore.getProvider()
+        busyMode = localState.getBoolean("busy_mode", false)
+        missedSummary = localState.getString("last_missed_summary", "No missed-call summary recorded yet.")
+            ?: "No missed-call summary recorded yet."
+        accessibilityEnabled = isAccessibilityServiceEnabled()
         textToSpeech = TextToSpeech(this, this)
 
         if (SpeechRecognizer.isRecognitionAvailable(this)) {
@@ -165,6 +187,104 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                 Text(if (showSettings) "CLOSE SETTINGS" else "⚙ SETTINGS", color = Color(0xFF54D6FF))
                             }
                         }
+
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF102235)
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("BUSY MODE", color = Color.White, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            if (busyMode) "Notifications and proactive prompts should stay quiet."
+                                            else "Normal assistant mode",
+                                            color = Color(0xFF9DB7CC),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    Switch(
+                                        checked = busyMode,
+                                        onCheckedChange = { enabled ->
+                                            busyMode = enabled
+                                            localState.edit().putBoolean("busy_mode", enabled).apply()
+                                            statusText = if (enabled) "Busy Mode enabled" else "Busy Mode disabled"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF102235)
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text("LAST MISSED CALL SUMMARY", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(6.dp))
+                                Text(missedSummary, color = Color.White, fontSize = 13.sp)
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = missedSummaryInput,
+                                    onValueChange = { missedSummaryInput = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Add a local note (optional)") },
+                                    placeholder = { Text("Caller / time / follow-up note") },
+                                    minLines = 2
+                                )
+                                TextButton(
+                                    onClick = {
+                                        val note = missedSummaryInput.trim()
+                                        if (note.isNotEmpty()) {
+                                            missedSummary = note
+                                            localState.edit().putString("last_missed_summary", note).apply()
+                                            missedSummaryInput = ""
+                                        }
+                                    },
+                                    enabled = missedSummaryInput.isNotBlank()
+                                ) { Text("SAVE SUMMARY NOTE", color = Color(0xFF54D6FF)) }
+                                Text(
+                                    "Manual local note only. Call-log and call-audio analysis are not enabled.",
+                                    color = Color(0xFF9DB7CC),
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF102235)
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text("ACCESSIBILITY SERVICE", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    if (accessibilityEnabled) "Sagar-AI service is enabled"
+                                    else "Service is not enabled",
+                                    color = if (accessibilityEnabled) Color(0xFF8FE6C2) else Color.White,
+                                    fontSize = 13.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("OPEN ACCESSIBILITY SETTINGS") }
+                                Text(
+                                    "Enable Sagar-AI manually. Screen reading and helper actions stay opt-in.",
+                                    color = Color(0xFF9DB7CC),
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
 
                         if (showSettings) {
                             Surface(
@@ -315,6 +435,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun executeAndroidAction(command: AssistantCommand) {
+        if (command.action == "call_number" &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingCallCommand = command
+            statusText = "Phone permission needed before placing this call."
+            callPermission.launch(Manifest.permission.CALL_PHONE)
+            return
+        }
         if (command.action == "toggle_torch" &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -336,6 +464,20 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 .put("execution_error", error.localizedMessage ?: "Unknown error")
                 .toString(2)
         }
+    }
+
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        val expected = ComponentName(this, SagarAccessibilityService::class.java).flattenToString()
+        val enabled = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ).orEmpty()
+        return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::secureKeyStore.isInitialized) accessibilityEnabled = isAccessibilityServiceEnabled()
     }
 
     private fun requestOrStartListening() {
