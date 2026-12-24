@@ -275,7 +275,9 @@ class AiBrain {
         Return only the required JSON object. Never invent a phone number: for call_number,
         copy a number explicitly spoken by the user into number; otherwise use action none
         and ask the user for the number. For open_youtube, put the requested search phrase
-        in query; if no phrase was requested leave query empty. Use set_volume and
+        in query; if no phrase was requested leave query empty. Use play_youtube_video
+        when the user explicitly asks to play a song/video on YouTube; put only the content
+        phrase in query (for example, Hindi song). Use set_volume and
         set_brightness with integer value 0..100 only when explicitly requested.
         For open_settings choose target general, wifi, or accessibility.
         Use toggle_torch only when explicitly requested. Supported actions:
