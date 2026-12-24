@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="accessibility_service_description">Sagar-AI can read visible screen labels and perform text entry or clicks only when you explicitly request a supported helper action. It does not automatically submit forms or control apps in the background.</string>
+    <string name="accessibility_service_description">Sagar-AI can read visible screen labels and perform text entry or clicks only when you explicitly request a supported helper action. It only fills a user-requested search or caption field in the expected foreground app. It never submits searches, publishes posts, or performs checkout/payment.</string>
 </resources>
