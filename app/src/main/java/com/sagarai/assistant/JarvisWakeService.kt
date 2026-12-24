@@ -71,6 +71,8 @@ class JarvisWakeService : Service() {
         when (intent?.action) {
             ACTION_PAUSE -> setListeningEnabled(false)
             ACTION_RESUME -> setListeningEnabled(true)
+            ACTION_ACTIVE_SESSION -> { waitingForCommand = true; stopRecognition(); updateNotification() }
+            ACTION_SLEEP_SESSION -> { waitingForCommand = false; if (listeningEnabled) scheduleListening(START_COOLDOWN_MS); updateNotification() }
             ACTION_TOGGLE -> setListeningEnabled(!listeningEnabled)
             else -> if (listeningEnabled && recognizer != null) scheduleListening(START_COOLDOWN_MS)
         }
@@ -108,7 +110,7 @@ class JarvisWakeService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Sagar-AI · Jarvis")
-            .setContentText(if (listeningEnabled) "Wake-word listening is active." else "Wake-word listening is paused.")
+            .setContentText(when { !listeningEnabled -> "Sleeping · listener paused."; waitingForCommand -> "Active session · assistant listening."; else -> "Sleeping · say Hey Jarvis." })
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -218,6 +220,8 @@ class JarvisWakeService : Service() {
         const val ACTION_RESUME = "com.sagarai.assistant.action.RESUME_WAKE"
         const val ACTION_PAUSE = "com.sagarai.assistant.action.PAUSE_WAKE"
         const val ACTION_TOGGLE = "com.sagarai.assistant.action.TOGGLE_WAKE"
+        const val ACTION_ACTIVE_SESSION = "com.sagarai.assistant.action.ACTIVE_SESSION"
+        const val ACTION_SLEEP_SESSION = "com.sagarai.assistant.action.SLEEP_SESSION"
         const val EXTRA_WAKE_WORD = "jarvis_wake_word_detected"
         private const val PREFS = "sagar_ai_local_state"
         private const val KEY_PAUSED = "jarvis_listener_paused"
