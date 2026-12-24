@@ -25,6 +25,18 @@ class ActionDispatcher(private val context: Context) {
                 context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 if (search.isBlank()) "YouTube opened" else "YouTube search opened for: $search"
             }
+            "play_youtube_video" -> {
+                val search = command.query.trim()
+                require(search.isNotBlank()) { "Please say what video you want to play." }
+                val uri = Uri.Builder().scheme("https").authority("www.youtube.com")
+                    .appendPath("results").appendQueryParameter("search_query", search).build()
+                context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    SagarAccessibilityService.clickFirstYouTubeVideoResult()
+                }, 1800L)
+                "YouTube search opened for $search. The first video result will be tapped if Accessibility is enabled."
+            }
+
             "call_number" -> {
                 val number = command.number.filter { it.isDigit() || it in "+*#,;()-" }
                 require(number.any { it.isDigit() }) { "No valid phone number was provided." }
