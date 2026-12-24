@@ -3,6 +3,7 @@ package com.sagarai.assistant
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraManager
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -20,12 +21,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -34,18 +39,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.util.Locale
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
+    private lateinit var secureKeyStore: SecureKeyStore
+    private val aiBrain = AiBrain()
+    private lateinit var actionDispatcher: ActionDispatcher
 
     private var heardText by mutableStateOf("Tap the microphone and speak.")
-    private var statusText by mutableStateOf("JARVIS systems ready")
+    private var statusText by mutableStateOf("Sagar-AI systems ready")
+    private var jsonLog by mutableStateOf("{ }")
     private var isListening by mutableStateOf(false)
+    private var showSettings by mutableStateOf(false)
+    private var selectedProvider by mutableStateOf("OpenAI")
+    private var apiKeyInput by mutableStateOf("")
+    private var settingsMessage by mutableStateOf("")
+    private var pendingTorchCommand: AssistantCommand? = null
 
     private val audioPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -54,10 +72,22 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         else statusText = "Microphone permission is required for voice commands."
     }
 
+    private val cameraPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val command = pendingTorchCommand
+        pendingTorchCommand = null
+        if (granted && command != null) executeAndroidAction(command)
+        else if (!granted) statusText = "Camera permission denied; torch action was not run."
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
+        secureKeyStore = SecureKeyStore(this)
+        actionDispatcher = ActionDispatcher(this)
+        selectedProvider = secureKeyStore.getProvider()
         textToSpeech = TextToSpeech(this, this)
+
         if (SpeechRecognizer.isRecognitionAvailable(this)) {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
                 setRecognitionListener(object : RecognitionListener {
@@ -70,7 +100,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
                     override fun onEndOfSpeech() {
                         isListening = false
-                        statusText = "Processing voice input…"
+                        statusText = "Sending transcript to $selectedProvider…"
                     }
                     override fun onError(error: Int) {
                         isListening = false
@@ -83,8 +113,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             ?.firstOrNull()
                         if (!result.isNullOrBlank()) {
                             heardText = result
-                            statusText = "Command received"
-                            speak("I heard you say: $result")
+                            processTranscript(result)
                         } else {
                             statusText = "I couldn't understand. Please try again."
                         }
@@ -108,72 +137,204 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                     listOf(Color(0xFF102A43), Color(0xFF07111F), Color(0xFF02060C))
                                 )
                             )
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                            .verticalScroll(rememberScrollState())
+                            .padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        Spacer(Modifier.height(24.dp))
                         Text(
-                            text = "SAGAR-AI",
+                            "SAGAR-AI",
                             color = Color(0xFF54D6FF),
                             fontSize = 30.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 5.sp
                         )
                         Text(
-                            text = "PERSONAL AI ASSISTANT",
+                            "PERSONAL AI ASSISTANT",
                             color = Color(0xFF9DB7CC),
                             fontSize = 11.sp,
                             letterSpacing = 3.sp
                         )
-                        Spacer(Modifier.height(44.dp))
+                        Spacer(Modifier.height(22.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = { showSettings = !showSettings }) {
+                                Text(if (showSettings) "CLOSE SETTINGS" else "⚙ SETTINGS", color = Color(0xFF54D6FF))
+                            }
+                        }
+
+                        if (showSettings) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color(0xFF102235)
+                            ) {
+                                Column(Modifier.padding(18.dp)) {
+                                    Text("AI PROVIDER", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        if (selectedProvider == "OpenAI") {
+                                            Button(onClick = { }) { Text("OpenAI ✓") }
+                                        } else {
+                                            OutlinedButton(onClick = {
+                                                selectedProvider = "OpenAI"
+                                                secureKeyStore.saveProvider(selectedProvider)
+                                            }) { Text("OpenAI") }
+                                        }
+                                        if (selectedProvider == "Gemini") {
+                                            Button(onClick = { }) { Text("Gemini ✓") }
+                                        } else {
+                                            OutlinedButton(onClick = {
+                                                selectedProvider = "Gemini"
+                                                secureKeyStore.saveProvider(selectedProvider)
+                                            }) { Text("Gemini") }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(14.dp))
+                                    Text("API KEY", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(6.dp))
+                                    OutlinedTextField(
+                                        value = apiKeyInput,
+                                        onValueChange = { apiKeyInput = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        label = { Text("$selectedProvider API key") }
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Button(
+                                        onClick = {
+                                            try {
+                                                secureKeyStore.saveApiKey(apiKeyInput.trim())
+                                                apiKeyInput = ""
+                                                settingsMessage = "API key encrypted and saved on this device."
+                                            } catch (error: Exception) {
+                                                settingsMessage = error.localizedMessage ?: "Could not save API key."
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        enabled = apiKeyInput.isNotBlank()
+                                    ) { Text("SAVE ENCRYPTED API KEY") }
+                                    TextButton(
+                                        onClick = {
+                                            secureKeyStore.clearApiKey()
+                                            apiKeyInput = ""
+                                            settingsMessage = "Saved API key cleared from this device."
+                                        }
+                                    ) { Text("Remove saved API key", color = Color(0xFFFF9C9C)) }
+                                    if (settingsMessage.isNotBlank()) {
+                                        Text(settingsMessage, color = Color(0xFF8FE6C2), fontSize = 12.sp)
+                                    }
+                                    Text(
+                                        "The key is encrypted with Android Keystore and is never written into the project or GitHub.",
+                                        color = Color(0xFF9DB7CC),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(18.dp))
+                        }
+
                         Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(170.dp),
-                            shape = MaterialTheme.shapes.large,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
                             color = Color(0xFF102235)
                         ) {
                             Column(
-                                modifier = Modifier.padding(20.dp),
+                                modifier = Modifier.padding(18.dp),
                                 verticalArrangement = Arrangement.Center,
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(statusText, color = Color(0xFF54D6FF), fontSize = 14.sp)
-                                Spacer(Modifier.height(14.dp))
-                                Text(
-                                    heardText,
-                                    color = Color.White,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text(heardText, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Medium)
                             }
                         }
-                        Spacer(Modifier.height(34.dp))
+                        Spacer(Modifier.height(18.dp))
                         Button(
                             onClick = { requestOrStartListening() },
                             enabled = !isListening,
-                            modifier = Modifier
-                                .height(64.dp)
-                                .fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().height(60.dp)
                         ) {
                             Text(if (isListening) "LISTENING…" else "🎙  TALK TO SAGAR-AI", fontSize = 16.sp)
                         }
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(10.dp))
                         OutlinedButton(
                             onClick = { speak("Hello. I am Sagar AI. How can I help you?") },
                             modifier = Modifier.fillMaxWidth()
+                        ) { Text("Test voice response") }
+
+                        Spacer(Modifier.height(22.dp))
+                        Text("LATEST AI JSON / ACTION LOG", color = Color(0xFF54D6FF), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF020A12)
                         ) {
-                            Text("Test voice response")
+                            Text(
+                                jsonLog,
+                                modifier = Modifier.padding(14.dp),
+                                color = Color(0xFF9FE7C2),
+                                fontSize = 12.sp
+                            )
                         }
-                        Spacer(Modifier.height(24.dp))
-                        Text(
-                            "Voice prototype • Hindi / English recognition",
-                            color = Color(0xFF7892A8),
-                            fontSize = 12.sp
-                        )
+                        Spacer(Modifier.height(20.dp))
                     }
                 }
             }
+        }
+    }
+
+    private fun processTranscript(transcript: String) {
+        val apiKey = secureKeyStore.readApiKey()
+        if (apiKey.isNullOrBlank()) {
+            statusText = "Add your $selectedProvider API key in Settings first."
+            speak("Please add your API key in settings first.")
+            return
+        }
+
+        val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
+        lifecycleScope.launch {
+            statusText = "Thinking with $selectedProvider…"
+            try {
+                val command = aiBrain.ask(provider, apiKey, transcript)
+                jsonLog = command.toJson().toString(2)
+                speak(command.reply)
+                executeAndroidAction(command)
+            } catch (error: Exception) {
+                statusText = "AI error: ${error.localizedMessage ?: "Request failed"}"
+                jsonLog = JSONObject()
+                    .put("error", error.localizedMessage ?: "Unknown error")
+                    .toString(2)
+            }
+        }
+    }
+
+    private fun executeAndroidAction(command: AssistantCommand) {
+        if (command.action == "toggle_torch" &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingTorchCommand = command
+            statusText = "Camera permission needed for torch."
+            cameraPermission.launch(Manifest.permission.CAMERA)
+            return
+        }
+
+        try {
+            val result = actionDispatcher.execute(command)
+            statusText = result
+            jsonLog = command.toJson()
+                .put("execution", result)
+                .toString(2)
+        } catch (error: Exception) {
+            statusText = "Action failed: ${error.localizedMessage ?: "Unknown error"}"
+            jsonLog = command.toJson()
+                .put("execution_error", error.localizedMessage ?: "Unknown error")
+                .toString(2)
         }
     }
 
@@ -214,9 +375,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             val result = textToSpeech?.setLanguage(Locale("hi", "IN"))
-            if (result == TextToSpeech.LANG_MISSING_DATA ||
-                result == TextToSpeech.LANG_NOT_SUPPORTED
-            ) {
+            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
                 textToSpeech?.setLanguage(Locale.US)
             }
         }
