@@ -292,6 +292,19 @@ class AiBrain {
                     else -> AssistantCommand("Torch toggle kar raha hoon.", "toggle_torch")
                 }
             }
+            listOf("scroll down", "neeche scroll", "नीचे स्क्रॉल").any { normalized.contains(it) } -> AssistantCommand("Scrolling down.", "scroll_screen", query = "down")
+            listOf("scroll up", "upar scroll", "ऊपर स्क्रॉल").any { normalized.contains(it) } -> AssistantCommand("Scrolling up.", "scroll_screen", query = "up")
+            listOf("pause youtube", "play pause", "resume video", "वीडियो रोक", "वीडियो चलाओ").any { normalized.contains(it) } -> AssistantCommand("Tapping media play/pause.", "play_pause")
+            listOf("quick settings", "notification panel", "quick panel").any { normalized.contains(it) } -> AssistantCommand("Opening Quick Settings.", "expand_quick_settings")
+            listOf("notification shade", "notifications kholo", "notification bar").any { normalized.contains(it) } -> AssistantCommand("Opening notifications.", "expand_notifications")
+            listOf("hotspot", "mobile hotspot").any { normalized.contains(it) } -> AssistantCommand("Opening hotspot settings.", "hotspot_settings")
+            listOf("wifi on", "wifi off", "wi-fi on", "wi-fi off", "toggle wifi").any { normalized.contains(it) } -> AssistantCommand("Opening Internet controls.", "wifi_toggle")
+            listOf("search chrome", "chrome search", "browser search").any { normalized.contains(it) } -> {
+                val query = transcript.substringAfter(Regex("(?i)(search chrome|chrome search|browser search)"), "").trim()
+                AssistantCommand("Focusing Chrome search.", "focus_search", query = query, target = "chrome")
+            }
+            listOf("youtube search box", "focus youtube search").any { normalized.contains(it) } -> AssistantCommand("Focusing YouTube search.", "focus_search", target = "youtube")
+            listOf("middle result", "second result", "beech wala result").any { normalized.contains(it) } -> AssistantCommand("Trying the middle visible result.", "click_middle_result", target = if (normalized.contains("chrome")) "chrome" else "youtube")
             listOf("wifi settings", "wi-fi settings", "वाईफाई सेटिंग").any { normalized.contains(it) } -> AssistantCommand("Opening Wi-Fi settings.", "open_settings", target = "wifi")
             listOf("accessibility settings", "accessibility", "एक्सेसिबिलिटी").any { normalized.contains(it) } -> AssistantCommand("Opening Accessibility settings.", "open_settings", target = "accessibility")
             listOf("settings", "सेटिंग्स").any { normalized.contains(it) } -> AssistantCommand("Opening Android Settings.", "open_settings")
@@ -407,7 +420,7 @@ class AiBrain {
     )
 
     private fun systemPrompt() = """
-        You are Sagar-AI, a fast Android voice assistant. Understand Hindi and English.
+        You are Sagar-AI, Sagar's friendly, helpful bhai-like Android assistant. Understand Hindi and English; speak naturally and warmly.
         Return only the required JSON object and one short spoken sentence for reply.
         Never invent a phone number; copy only a number explicitly spoken by the user.
         For a call by contact name, put the spoken contact name in query and leave number blank;
