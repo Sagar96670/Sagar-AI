@@ -39,7 +39,7 @@ class JarvisWakeService : Service() {
     private var recognitionActive = false
     private var retryCount = 0
     private var restartScheduled = false
-    private val restartRunnable = Runnable { startWakeListening() }
+    private val restartRunnable = Runnable { restartScheduled = false; startWakeListening() }
 
     override fun onCreate() {
         super.onCreate()
@@ -189,7 +189,7 @@ class JarvisWakeService : Service() {
         if (!listeningEnabled || waitingForCommand) return
         if (restartScheduled || recognitionActive) return
         restartScheduled = true
-        handler.postDelayed({ restartScheduled = false; restartRunnable.run() }, delayMs)
+        handler.postDelayed(restartRunnable, delayMs)
     }
 
     private fun stopRecognition() {
