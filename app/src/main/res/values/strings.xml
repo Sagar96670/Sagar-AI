@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Sagar-AI can read visible screen labels and perform text entry or clicks only when you explicitly request a supported helper action. It does not automatically submit forms or control apps in the background.</string>
+</resources>
