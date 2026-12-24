@@ -66,7 +66,7 @@ class ActionDispatcher(private val context: Context) {
                 "Android restricts direct Wi-Fi toggling for ordinary apps; opened the Internet/Wi-Fi panel or Settings fallback so you can switch it."
             }
             "hotspot_settings" -> {
-                val intent = Intent(Settings.ACTION_TETHER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val intent = Intent("android.settings.TETHER_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 try { context.startActivity(intent); "Hotspot settings opened." }
                 catch (_: Exception) { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); "Hotspot panel unavailable; opened Android Settings instead." }
             }
