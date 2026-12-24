@@ -616,7 +616,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun resumeJarvisWakeServiceAfterCommand() {
-        if (alwaysListen && localState.getBoolean("always_listen", false)) {
+        if (alwaysListen && localState.getBoolean("always_listen", false) &&
+            !localState.getBoolean("jarvis_listener_paused", false)) {
             Handler(Looper.getMainLooper()).postDelayed({
                 try { startService(Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_RESUME)) }
                 catch (_: Exception) { }
@@ -857,6 +858,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(message: String) {
+        textToSpeech?.stop()
         textToSpeech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "sagar-ai-tts")
     }
 
