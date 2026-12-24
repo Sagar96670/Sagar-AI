@@ -227,7 +227,33 @@ class AiBrain {
         val number = Regex("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{7,}\\d)(?!\\d)").find(transcript)?.value.orEmpty()
         val asksCall = listOf("call", "phone", "dial", "कॉल", "फोन लग", "फोन करो", "मिला दो").any { normalized.contains(it) }
         return when {
-            asksCall && number.isNotBlank() -> AssistantCommand("Local mode: call command taiyar hai.", "call_number", number = number)
+            asksCall && number.isNotBlank() -> AssistantCommand("Call request received. I will verify the number before dialing.", "call_number", number = number)
+            asksCall -> {
+                val contact = transcript.replace(
+                    Regex("(?i)\\b(call|phone|dial|please|to|the|number|ko|ka|ki|se)\\b|कॉल|फोन|लगाओ|लगाना|करो|मिला दो"),
+                    " "
+                ).replace(Regex("\\s+"), " ").trim()
+                AssistantCommand(
+                    if (contact.isBlank()) "Kise call karna hai? Contact ka naam ya phone number boliye." else "Contact number verify kar raha hoon.",
+                    "call_number",
+                    query = contact
+                )
+            }
+            listOf("open", "launch", "start", "खोलो", "खोल", "चालू करो").any { normalized.startsWith(it) } -> {
+                val app = transcript.replace(
+                    Regex("(?i)^\\s*(please\\s+)?(open|launch|start)\\s+|^(खोलो|खोल|चालू करो)\\s*"),
+                    ""
+                ).replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
+                if (app.isBlank()) AssistantCommand("Kaunsa app open karna hai?", "none")
+                else AssistantCommand("Opening $app.", "open_app", query = app)
+            }
+            listOf("close", "exit", "band", "बंद करो", "बंद कर").any { normalized.startsWith(it) } -> {
+                val app = transcript.replace(
+                    Regex("(?i)^\\s*(please\\s+)?(close|exit)\\s+|^(band\\s+karo|बंद करो|बंद कर)\\s*"),
+                    ""
+                ).replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
+                AssistantCommand("Android safe close fallback ke saath $app handle kar raha hoon.", "close_app", query = app)
+            }
             listOf("youtube", "यूट्यूब").any { normalized.contains(it) } &&
                 listOf("play", "चलाओ", "बजाओ", "गाना चला", "song play").any { normalized.contains(it) } -> {
                 val query = transcript.replace(
@@ -382,12 +408,15 @@ class AiBrain {
         You are Sagar-AI, a fast Android voice assistant. Understand Hindi and English.
         Return only the required JSON object and one short spoken sentence for reply.
         Never invent a phone number; copy only a number explicitly spoken by the user.
+        For a call by contact name, put the spoken contact name in query and leave number blank;
+        for a spoken phone number, put the exact number in number. Never guess either.
+        For opening or closing an installed app use open_app or close_app and put its app name in query.
         For YouTube playback put only the requested song/video phrase in query.
         Use set_volume or adjust_volume for explicit volume requests; set_torch for explicit
         torch on/off; toggle_torch only for an unspecified toggle. For settings choose
         general, wifi, or accessibility. Supported actions:
-        open_youtube, play_youtube_video, call_number, set_volume, adjust_volume,
-        set_brightness, set_torch, toggle_torch, open_settings, none.
+        open_youtube, play_youtube_video, open_app, close_app, call_number, set_volume,
+        adjust_volume, set_brightness, set_torch, toggle_torch, open_settings, none.
         Never claim an action succeeded.
     """.trimIndent()
 
@@ -402,7 +431,7 @@ class AiBrain {
             "https://generativelanguage.googleapis.com/v1beta/interactions"
 
         val ALLOWED_ACTIONS = setOf(
-            "open_youtube", "play_youtube_video", "call_number", "set_volume", "set_brightness",
+            "open_youtube", "play_youtube_video", "open_app", "close_app", "call_number", "set_volume", "set_brightness",
             "adjust_volume", "set_torch", "toggle_torch", "open_settings", "none"
         )
         val ALLOWED_SETTINGS_TARGETS = setOf("general", "wifi", "accessibility")
