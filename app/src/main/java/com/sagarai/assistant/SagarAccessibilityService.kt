@@ -99,6 +99,35 @@ class SagarAccessibilityService : AccessibilityService() {
         return setNodeText(node, caption)
     }
 
+    private fun clickFirstYouTubeVideoResult(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != "com.google.android.youtube") return false
+        val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        collectVideoCandidates(root, candidates)
+        val chosen = candidates.maxByOrNull { it.first }?.second ?: return false
+        candidates.filter { it.second !== chosen }.forEach { it.second.recycle() }
+        return clickNodeOrParent(chosen)
+    }
+
+    private fun collectVideoCandidates(node: AccessibilityNodeInfo, output: MutableList<Pair<Int, AccessibilityNodeInfo>>) {
+        if (node.isVisibleToUser && node.isEnabled && node.isClickable) {
+            val label = listOfNotNull(node.contentDescription?.toString(), node.text?.toString()).joinToString(" ").trim()
+            val lower = label.lowercase()
+            val excluded = listOf("home", "shorts", "subscriptions", "library", "explore", "search", "create", "notifications").any { lower == it || lower.startsWith(it + ",") }
+            if (label.length >= 18 && !excluded) {
+                val score = (if (lower.contains("views") || lower.contains("view") || lower.contains("दृश्य")) 100 else 0) +
+                    (if (lower.contains("ago") || lower.contains("hour") || lower.contains("day") || lower.contains("week")) 30 else 0) +
+                    (if (Regex("\\d{1,2}:\\d{2}").containsMatchIn(label)) 25 else 0) +
+                    (if (lower.contains("video") || lower.contains("song") || lower.contains("music")) 10 else 0) + label.length.coerceAtMost(40)
+                output.add(score to AccessibilityNodeInfo.obtain(node))
+            }
+        }
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            collectVideoCandidates(child, output)
+            child.recycle()
+        }
+    }
     private fun findSingleEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val matches = mutableListOf<AccessibilityNodeInfo>()
         collectEditable(root, matches)
@@ -180,6 +209,9 @@ class SagarAccessibilityService : AccessibilityService() {
 
         @Volatile
         private var activeInstance: SagarAccessibilityService? = null
+
+        fun clickFirstYouTubeVideoResult(): Boolean =
+            activeInstance?.clickFirstYouTubeVideoResult() == true
 
         fun fillSearchInActiveApp(expectedPackage: String, query: String): Boolean =
             activeInstance?.fillSearchQuery(expectedPackage, query) == true
