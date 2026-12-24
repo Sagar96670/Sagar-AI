@@ -35,14 +35,16 @@ class ActionDispatcher(private val context: Context) {
                 val retryClick = object : Runnable {
                     private var attempts = 0
                     override fun run() {
-                        if (SagarAccessibilityService.clickFirstYouTubeVideoResult() || attempts >= 3) return
+                        if (SagarAccessibilityService.clickFirstYouTubeVideoResult(search) || attempts >= 5) return
                         attempts += 1
-                        handler.postDelayed(this, 700L)
+                        handler.postDelayed(this, 850L)
                     }
                 }
-                handler.postDelayed(retryClick, 1600L)
-                "YouTube search opened for $search. The first video result will be tapped if Accessibility is enabled."
+                handler.postDelayed(retryClick, 1800L)
+                "YouTube search opened for $search. Matching non-sponsored video results will be tried if Accessibility is enabled."
             }
+            "open_app" -> openInstalledApp(command.query)
+            "close_app" -> safelyCloseApp(command.query)
 
             "call_number" -> {
                 val number = command.number.filter { it.isDigit() || it in "+*#,;()-" }
@@ -122,6 +124,60 @@ class ActionDispatcher(private val context: Context) {
             }
             "none" -> "No Android action requested"
             else -> "Unsupported action ignored"
+        }
+    }
+
+    private fun installedApps(): List<Pair<String, String>> {
+        return try {
+            context.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+                .asSequence()
+                .filter { it.packageName != context.packageName }
+                .mapNotNull { info ->
+                    val launch = context.packageManager.getLaunchIntentForPackage(info.packageName)
+                    if (launch == null) null
+                    else context.packageManager.getApplicationLabel(info).toString().trim()
+                        .takeIf { it.isNotBlank() }?.let { it to info.packageName }
+                }
+                .distinctBy { it.second }
+                .toList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun findInstalledApp(name: String): Pair<String, String>? {
+        val wanted = name.trim().lowercase(Locale.ROOT)
+        if (wanted.isBlank()) return null
+        val apps = installedApps()
+        return apps.firstOrNull { it.first.lowercase(Locale.ROOT) == wanted }
+            ?: apps.firstOrNull { it.first.lowercase(Locale.ROOT).contains(wanted) }
+    }
+
+    private fun openInstalledApp(name: String): String {
+        require(name.isNotBlank()) { "Please say the app name you want to open." }
+        val match = findInstalledApp(name)
+            ?: throw IllegalArgumentException("I couldn't find an installed app named $name. Please say its full app name.")
+        val launch = context.packageManager.getLaunchIntentForPackage(match.second)
+            ?: throw IllegalStateException("${match.first} is installed but Android does not expose a launch screen.")
+        context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "Opening ${match.first}."
+    }
+
+    private fun safelyCloseApp(name: String): String {
+        val match = findInstalledApp(name)
+        if (match != null) {
+            val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${match.second}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(details)
+            return "Android does not allow Sagar-AI to force-stop another app. Opened App Info for ${match.first}; use Force stop there if you choose."
+        }
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(home)
+        return if (name.isBlank()) {
+            "Returned to Home. Android does not allow third-party apps to force-stop other apps."
+        } else {
+            "I couldn't identify $name, so I returned to Home. Android does not allow third-party apps to force-stop other apps."
         }
     }
 
