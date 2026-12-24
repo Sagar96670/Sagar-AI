@@ -637,7 +637,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         lifecycleScope.launch {
             statusText = "Thinking with $selectedProvider…"
             try {
-                val command = aiBrain.ask(provider, apiKey, transcript)
+                val command = aiBrain.ask(provider, apiKey.orEmpty(), transcript)
                 jsonLog = command.toJson().toString(2)
                 speak(command.reply)
                 executeAndroidAction(command)
