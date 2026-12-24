@@ -5,6 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.graphics.PixelFormat
+import android.graphics.Color
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.TextView
+import android.speech.tts.TextToSpeech
+import java.util.Locale
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -24,6 +31,11 @@ class JarvisWakeService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var listeningEnabled = true
     private var waitingForCommand = false
+    private var awaitingCommand = false
+    private var wakeWord = "jarvis"
+    private var overlayView: TextView? = null
+    private var overlayManager: WindowManager? = null
+    private var overlayTts: TextToSpeech? = null
     private var recognitionActive = false
     private var retryCount = 0
     private val restartRunnable = Runnable { startWakeListening() }
@@ -31,6 +43,8 @@ class JarvisWakeService : Service() {
     override fun onCreate() {
         super.onCreate()
         listeningEnabled = !getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_PAUSED, false)
+        wakeWord = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_WAKE_WORD, "jarvis") ?: "jarvis"
+        overlayTts = TextToSpeech(this) { status -> if (status == TextToSpeech.SUCCESS) overlayTts?.language = Locale.forLanguageTag("hi-IN") }
         if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             stopSelf()
             return
@@ -58,7 +72,8 @@ class JarvisWakeService : Service() {
                     retryCount = 0
                     val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull().orEmpty()
-                    if (containsWakeWord(phrase)) onWakeWordDetected()
+                    if (awaitingCommand) onCommandCaptured(phrase)
+                    else if (containsWakeWord(phrase)) onWakeWordDetected()
                     else scheduleListening(NORMAL_COOLDOWN_MS)
                 }
                 override fun onPartialResults(partialResults: Bundle?) = Unit
@@ -71,8 +86,9 @@ class JarvisWakeService : Service() {
         when (intent?.action) {
             ACTION_PAUSE -> setListeningEnabled(false)
             ACTION_RESUME -> setListeningEnabled(true)
-            ACTION_ACTIVE_SESSION -> { waitingForCommand = true; stopRecognition(); updateNotification() }
-            ACTION_SLEEP_SESSION -> { waitingForCommand = false; if (listeningEnabled) scheduleListening(START_COOLDOWN_MS); updateNotification() }
+            ACTION_ACTIVE_SESSION -> { waitingForCommand = true; awaitingCommand = false; stopRecognition(); updateNotification() }
+            ACTION_SLEEP_SESSION -> { waitingForCommand = false; awaitingCommand = false; hideWakeOverlay(); if (listeningEnabled) scheduleListening(START_COOLDOWN_MS); updateNotification() }
+            ACTION_REFRESH_WAKE_WORD -> { wakeWord = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_WAKE_WORD, "jarvis") ?: "jarvis"; waitingForCommand = false; awaitingCommand = false; stopRecognition(); scheduleListening(START_COOLDOWN_MS); updateNotification() }
             ACTION_TOGGLE -> setListeningEnabled(!listeningEnabled)
             else -> if (listeningEnabled && recognizer != null) scheduleListening(START_COOLDOWN_MS)
         }
@@ -184,19 +200,76 @@ class JarvisWakeService : Service() {
     }
 
     private fun onWakeWordDetected() {
-        waitingForCommand = true
         stopRecognition()
+        waitingForCommand = true
+        showWakeOverlay()
+        overlayTts?.speak("Haan Sagar, main kya madad karun?", TextToSpeech.QUEUE_FLUSH, null, "wake-greeting")
+        updateNotification()
+        handler.postDelayed({
+            waitingForCommand = false
+            awaitingCommand = true
+            scheduleListening(300L)
+        }, 1100L)
+    }
+
+    private fun onCommandCaptured(command: String) {
+        awaitingCommand = false
+        waitingForCommand = true
+        hideWakeOverlay()
         val launch = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_WAKE_WORD, true)
+            putExtra(EXTRA_WAKE_TRANSCRIPT, command)
         }
         try { startActivity(launch) } catch (_: Exception) {
-            // Android may block background activity launches; the ongoing notification remains tappable.
+            waitingForCommand = false
+            scheduleListening(LONG_COOLDOWN_MS)
         }
+        updateNotification()
     }
 
-    private fun containsWakeWord(phrase: String): Boolean =
-        Regex("(?i)\\bjarvis\\b|जार्विस|जारविस").containsMatchIn(phrase)
+    private fun showWakeOverlay() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || !android.provider.Settings.canDrawOverlays(this)) {
+            updateNotification()
+            return
+        }
+        try {
+            val manager = getSystemService(WINDOW_SERVICE) as WindowManager
+            overlayManager = manager
+            val banner = TextView(this).apply {
+                text = "Haan Sagar, main kya madad karun?"
+                setTextColor(Color.WHITE)
+                textSize = 16f
+                setPadding(28, 22, 28, 22)
+                setBackgroundColor(Color.rgb(16, 42, 67))
+                gravity = Gravity.CENTER
+                elevation = 12f
+            }
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_SYSTEM_ALERT,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT
+            ).apply { gravity = Gravity.TOP; y = 24 }
+            manager.addView(banner, params)
+            overlayView = banner
+            handler.postDelayed({ hideWakeOverlay() }, 6500L)
+        } catch (_: Exception) { hideWakeOverlay() }
+    }
+
+    private fun hideWakeOverlay() {
+        val view = overlayView ?: return
+        try { overlayManager?.removeView(view) } catch (_: Exception) { }
+        overlayView = null
+    }
+
+    private fun containsWakeWord(phrase: String): Boolean {
+        val saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_WAKE_WORD, "jarvis") ?: "jarvis"
+        wakeWord = saved
+        return Regex("(?i)(^|[^\\p{L}\\p{N}])" + Regex.escape(saved) + "([^\\p{L}\\p{N}]|$)").containsMatchIn(phrase) ||
+            (saved == "jarvis" && Regex("(?i)जार्विस|जारविस").containsMatchIn(phrase))
+    }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -211,6 +284,10 @@ class JarvisWakeService : Service() {
         handler.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null
+        hideWakeOverlay()
+        overlayTts?.stop()
+        overlayTts?.shutdown()
+        overlayTts = null
         super.onDestroy()
     }
 
@@ -222,7 +299,10 @@ class JarvisWakeService : Service() {
         const val ACTION_TOGGLE = "com.sagarai.assistant.action.TOGGLE_WAKE"
         const val ACTION_ACTIVE_SESSION = "com.sagarai.assistant.action.ACTIVE_SESSION"
         const val ACTION_SLEEP_SESSION = "com.sagarai.assistant.action.SLEEP_SESSION"
+        const val ACTION_REFRESH_WAKE_WORD = "com.sagarai.assistant.action.REFRESH_WAKE_WORD"
         const val EXTRA_WAKE_WORD = "jarvis_wake_word_detected"
+        const val EXTRA_WAKE_TRANSCRIPT = "jarvis_wake_transcript"
+        const val KEY_WAKE_WORD = "wake_word"
         private const val PREFS = "sagar_ai_local_state"
         private const val KEY_PAUSED = "jarvis_listener_paused"
         private const val CHANNEL_ID = "sagar_ai_jarvis_wake"
