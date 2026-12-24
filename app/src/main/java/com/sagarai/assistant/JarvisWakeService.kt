@@ -38,6 +38,7 @@ class JarvisWakeService : Service() {
     private var overlayTts: TextToSpeech? = null
     private var recognitionActive = false
     private var retryCount = 0
+    private var restartScheduled = false
     private val restartRunnable = Runnable { startWakeListening() }
 
     override fun onCreate() {
@@ -69,9 +70,9 @@ class JarvisWakeService : Service() {
                 }
                 override fun onResults(results: Bundle?) {
                     recognitionActive = false
-                    retryCount = 0
                     val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull().orEmpty()
+                    if (phrase.isNotBlank()) retryCount = 0
                     if (awaitingCommand) onCommandCaptured(phrase)
                     else if (containsWakeWord(phrase)) onWakeWordDetected()
                     else scheduleListening(NORMAL_COOLDOWN_MS)
@@ -169,31 +170,31 @@ class JarvisWakeService : Service() {
 
     private fun scheduleAfterError(error: Int) {
         if (!listeningEnabled || waitingForCommand) return
-        retryCount++
-        if (retryCount > MAX_CONSECUTIVE_RETRIES) {
-            retryCount = 0
-            scheduleListening(LONG_COOLDOWN_MS)
-            return
+        recognitionActive = false
+        retryCount = (retryCount + 1).coerceAtMost(6)
+        // Exponential recovery: 2.5s, 5s, 10s, 20s, then capped at 30s.
+        val exponential = (MIN_ERROR_BACKOFF_MS * (1L shl (retryCount - 1).coerceAtMost(4)))
+            .coerceAtMost(MAX_ERROR_BACKOFF_MS)
+        val errorFloor = when (error) {
+            SpeechRecognizer.ERROR_NO_MATCH -> 2500L
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 3000L
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 5000L
+            SpeechRecognizer.ERROR_CLIENT -> 5000L
+            else -> MIN_ERROR_BACKOFF_MS
         }
-        // Android's public SDK names error code 8 ERROR_RECOGNIZER_BUSY (often called ERROR_BUSY).
-        val delay = when (error) {
-            SpeechRecognizer.ERROR_NO_MATCH -> NO_MATCH_COOLDOWN_MS
-            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> SILENCE_COOLDOWN_MS
-            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> BUSY_COOLDOWN_MS
-            SpeechRecognizer.ERROR_CLIENT -> CLIENT_COOLDOWN_MS
-            else -> ERROR_COOLDOWN_MS
-        }
-        scheduleListening(delay)
+        scheduleListening(maxOf(exponential, errorFloor).coerceAtMost(MAX_ERROR_BACKOFF_MS))
     }
 
     private fun scheduleListening(delayMs: Long) {
         if (!listeningEnabled || waitingForCommand) return
-        handler.removeCallbacks(restartRunnable)
-        handler.postDelayed(restartRunnable, delayMs)
+        if (restartScheduled || recognitionActive) return
+        restartScheduled = true
+        handler.postDelayed({ restartScheduled = false; restartRunnable.run() }, delayMs)
     }
 
     private fun stopRecognition() {
         handler.removeCallbacks(restartRunnable)
+        restartScheduled = false
         val wasActive = recognitionActive
         recognitionActive = false
         if (wasActive) try { recognizer?.cancel() } catch (_: RuntimeException) { }
@@ -223,7 +224,7 @@ class JarvisWakeService : Service() {
         }
         try { startActivity(launch) } catch (_: Exception) {
             waitingForCommand = false
-            scheduleListening(LONG_COOLDOWN_MS)
+            scheduleListening(MAX_ERROR_BACKOFF_MS)
         }
         updateNotification()
     }
@@ -307,14 +308,9 @@ class JarvisWakeService : Service() {
         private const val KEY_PAUSED = "jarvis_listener_paused"
         private const val CHANNEL_ID = "sagar_ai_jarvis_wake"
         private const val NOTIFICATION_ID = 7101
-        private const val START_COOLDOWN_MS = 900L
-        private const val NORMAL_COOLDOWN_MS = 1800L
-        private const val NO_MATCH_COOLDOWN_MS = 3500L
-        private const val SILENCE_COOLDOWN_MS = 4000L
-        private const val BUSY_COOLDOWN_MS = 5000L
-        private const val CLIENT_COOLDOWN_MS = 6000L
-        private const val ERROR_COOLDOWN_MS = 5000L
-        private const val LONG_COOLDOWN_MS = 30000L
-        private const val MAX_CONSECUTIVE_RETRIES = 5
+        private const val START_COOLDOWN_MS = 2500L
+        private const val NORMAL_COOLDOWN_MS = 2500L
+        private const val MIN_ERROR_BACKOFF_MS = 2500L
+        private const val MAX_ERROR_BACKOFF_MS = 30000L
     }
 }
