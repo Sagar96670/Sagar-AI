@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var lastSessionActivity = 0L
     private val sessionTimeout = Runnable { if (activeSession && System.currentTimeMillis() - lastSessionActivity >= 120000L) sleepActiveSession() }
     private val followUpRunnable = Runnable { if (activeSession && System.currentTimeMillis() - lastSessionActivity < 120000L && !isListening && textToSpeech?.isSpeaking != true) requestOrStartListening() }
+    private val storyStopListenRunnable = Runnable { if (activeSession && storyText.isNotBlank() && textToSpeech?.isSpeaking == true && !isListening) requestOrStartListening() }
     private var alwaysListen by mutableStateOf(false)
     private var pendingWakeEnable = false
     private var showSettings by mutableStateOf(false)
@@ -732,7 +733,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             Text("STORY", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
                             Text(storyText, color = Color.White, fontSize = 14.sp)
                             Text(storyStatus, color = Color(0xFF9DB7CC), fontSize = 11.sp)
-                            TextButton(onClick = { speakStory(storyText) }) { Text("RETRY STORY VOICE") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { speakStory(storyText) }) { Text("RETRY STORY VOICE") }
+                                TextButton(onClick = { stopStoryPlayback() }) { Text("STOP STORY") }
+                            }
                         }
                             }
                         }
@@ -840,6 +844,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         isListening = false
         sessionHandler.removeCallbacks(sessionTimeout)
         sessionHandler.removeCallbacks(followUpRunnable)
+        sessionHandler.removeCallbacks(storyStopListenRunnable)
         try { speechRecognizer?.cancel() } catch (_: Exception) { }
         try { startService(Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_SLEEP_SESSION)) } catch (_: Exception) { }
         statusText = "Sleeping — say Hey Jarvis"
@@ -884,11 +889,19 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         parts.forEachIndexed { index, part ->
             if (engine.speak(part, if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "story-" + index) == TextToSpeech.ERROR) storyStatus = "TTS error · story text visible; tap retry."
         }
-        storyStatus = "Playing story · ${parts.size} sentences queued"
+        storyStatus = "Playing story · ${parts.size} sentences queued. Say Ruko to stop."
         markSessionActivity()
+        scheduleStoryStopListening()
+    }
+
+    private fun scheduleStoryStopListening() {
+        if (!activeSession || storyText.isBlank()) return
+        sessionHandler.removeCallbacks(storyStopListenRunnable)
+        sessionHandler.postDelayed(storyStopListenRunnable, 1400L)
     }
 
     private fun stopStoryPlayback() {
+        sessionHandler.removeCallbacks(storyStopListenRunnable)
         textToSpeech?.stop()
         storyBusy = false
         storyText = ""
@@ -938,6 +951,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (handleWakeWordRename(transcript)) return
         if (isWakeWordSuggestionRequest(transcript)) { suggestAndSaveWakeWord(); return }
         if (isStoryStopRequest(transcript)) { stopStoryPlayback(); return }
+        if (storyText.isNotBlank()) { statusText = "Story is playing. Say Ruko to stop."; scheduleStoryStopListening(); return }
         if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, main sleeping mode mein ja raha hoon."); return }
         if (isStoryRequest(transcript)) { generateAndTellStory(transcript); return }
         if (handlePendingCallConfirmation(transcript)) return
