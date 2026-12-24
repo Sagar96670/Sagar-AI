@@ -60,9 +60,10 @@ class ActionDispatcher(private val context: Context) {
             "expand_quick_settings" -> if (SagarAccessibilityService.expandQuickSettingsPanel()) "Quick Settings expanded." else "Enable Sagar-AI Accessibility to expand Quick Settings."
             "expand_notifications" -> if (SagarAccessibilityService.expandNotificationPanel()) "Notification shade expanded." else "Enable Sagar-AI Accessibility to expand notifications."
             "wifi_toggle" -> {
-                val action = if (android.os.Build.VERSION.SDK_INT >= 29) "android.settings.panel.action.INTERNET_CONNECTIVITY" else Settings.ACTION_WIFI_SETTINGS
-                context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                "Android restricts direct Wi-Fi toggling for ordinary apps; opened the Internet/Wi-Fi panel so you can switch it."
+                val panel = Intent("android.settings.panel.action.INTERNET_CONNECTIVITY").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try { context.startActivity(panel) }
+                catch (_: Exception) { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                "Android restricts direct Wi-Fi toggling for ordinary apps; opened the Internet/Wi-Fi panel or Settings fallback so you can switch it."
             }
             "hotspot_settings" -> {
                 val intent = Intent(Settings.ACTION_TETHER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
