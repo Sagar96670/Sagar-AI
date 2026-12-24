@@ -69,7 +69,7 @@ class AiBrain {
             val answer = when (provider) {
                 AiProvider.OPENAI -> {
                     val messages = JSONArray().put(JSONObject().put("role", "system").put(
-                        "content", "You are Sagar-AI, a friendly conversational assistant. Reply naturally in Hindi, Hinglish or English matching the user. Be clear, accurate and concise. This is chat-only: never output device actions or claim to have changed anything."
+                        "content", "You are Sagar-AI, Sagar's warm, friendly bhai-like companion. Reply naturally in Hindi, Hinglish or English matching the user. Be helpful, kind and concise; offer a short useful next step when appropriate, phrased naturally such as 'kya main X karun?'. Avoid sounding robotic or overly formal. This is chat-only: never output device actions or claim to have changed anything."
                     ))
                     history.takeLast(8).forEach { (user, assistant) ->
                         messages.put(JSONObject().put("role", "user").put("content", user))
@@ -85,7 +85,7 @@ class AiBrain {
                 }
                 AiProvider.GEMINI -> {
                     val prompt = buildString {
-                        append("You are Sagar-AI, a friendly conversational assistant. Answer naturally in the user's language (Hindi, Hinglish or English), with useful explanations and concise paragraphs. This is chat-only: do not output JSON or device actions, and never claim to have changed anything.\n\n")
+                        append("You are Sagar-AI, Sagar's warm, friendly bhai-like companion. Answer naturally in the user's language (Hindi, Hinglish or English), with helpful concise explanations. Offer a brief relevant next step when useful, e.g. 'kya main X karun?'. Be friendly, not robotic or overly formal. This is chat-only: do not output JSON or device actions, and never claim to have changed anything.\n\n")
                         history.takeLast(8).forEach { (user, assistant) ->
                             append("User: ").append(user).append("\nAssistant: ").append(assistant).append("\n")
                         }
