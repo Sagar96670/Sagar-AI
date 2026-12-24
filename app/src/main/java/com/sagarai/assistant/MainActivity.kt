@@ -668,6 +668,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                     Spacer(Modifier.height(18.dp))
                                     Text("WAKE WORD", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
                                     Text("Current wake word: $wakeWord", color = Color.White, fontSize = 13.sp)
+                                    TextButton(onClick = {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this@MainActivity)) {
+                                            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                                            settingsMessage = "Allow display over other apps, then return here. Without it, wake uses notification fallback."
+                                        } else settingsMessage = "Wake popup permission is enabled."
+                                    }) { Text("ENABLE TOP WAKE POP-UP", color = Color(0xFF54D6FF)) }
                                     OutlinedTextField(value = wakeWord, onValueChange = { wakeWord = it.lowercase(Locale.ROOT).take(24) }, modifier = Modifier.fillMaxWidth(), label = { Text("Custom wake word") }, singleLine = true)
                                     OutlinedButton(onClick = { saveWakeWord(wakeWord) }, modifier = Modifier.fillMaxWidth()) { Text("SAVE WAKE WORD") }
                                     Spacer(Modifier.height(12.dp))
@@ -784,7 +790,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             intent.removeExtra(JarvisWakeService.EXTRA_WAKE_WORD)
             beginActiveSession()
             statusText = "Active — 2m timeout"
-            Handler(Looper.getMainLooper()).postDelayed({ speak("Hello Sagar, bataiye kya karna hai?") }, 350L)
+            val captured = intent.getStringExtra(JarvisWakeService.EXTRA_WAKE_TRANSCRIPT).orEmpty()
+            intent.removeExtra(JarvisWakeService.EXTRA_WAKE_TRANSCRIPT)
+            if (captured.isNotBlank()) {
+                heardText = captured
+                Handler(Looper.getMainLooper()).postDelayed({ processTranscript(captured) }, 350L)
+            } else Handler(Looper.getMainLooper()).postDelayed({ speak("Haan Sagar, main kya madad karun?"); scheduleFollowUpListen(700L) }, 350L)
         }
     }
 
