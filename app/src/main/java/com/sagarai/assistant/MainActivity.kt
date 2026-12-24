@@ -98,6 +98,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         else {
             pendingWakeEnable = false
             alwaysListen = false
+            localState.edit().putBoolean("always_listen", false).apply()
             statusText = "Microphone permission is required for voice commands."
         }
     }
