@@ -418,7 +418,9 @@ class AiBrain {
         torch on/off; toggle_torch only for an unspecified toggle. For settings choose
         general, wifi, or accessibility. Supported actions:
         open_youtube, play_youtube_video, open_app, close_app, call_number, set_volume,
-        adjust_volume, set_brightness, set_torch, toggle_torch, open_settings, none.
+        adjust_volume, set_brightness, set_torch, toggle_torch, open_settings, focus_search,
+        scroll_screen, click_middle_result, play_pause, expand_quick_settings, expand_notifications,
+        wifi_toggle, hotspot_settings, none.
         Never claim an action succeeded.
     """.trimIndent()
 
@@ -434,7 +436,9 @@ class AiBrain {
 
         val ALLOWED_ACTIONS = setOf(
             "open_youtube", "play_youtube_video", "open_app", "close_app", "call_number", "set_volume", "set_brightness",
-            "adjust_volume", "set_torch", "toggle_torch", "open_settings", "none"
+            "adjust_volume", "set_torch", "toggle_torch", "open_settings", "focus_search",
+            "scroll_screen", "click_middle_result", "play_pause", "expand_quick_settings",
+            "expand_notifications", "wifi_toggle", "hotspot_settings", "none"
         )
         val ALLOWED_SETTINGS_TARGETS = setOf("general", "wifi", "accessibility")
     }
