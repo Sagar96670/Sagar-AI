@@ -1028,7 +1028,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (storyText.isNotBlank()) { statusText = "Story is playing. Say Ruko to stop."; scheduleStoryStopListening(); return }
         if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, main sleeping mode mein ja raha hoon."); return }
         if (isStoryRequest(transcript)) { generateAndTellStory(transcript); return }
-        val startsAnotherIntent = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ)").containsMatchIn(transcript)
+        val startsAnotherIntent = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set)\\b|\\byoutube\\b.*\\b(?:play|search|par)\\b|\\b(?:chalao|bajao|kholo|khol do)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ)").containsMatchIn(transcript)
         if (wasCallClarification && !startsAnotherIntent) {
             val cleanName = cleanContactName(transcript)
             if (cleanName.isBlank()) {
@@ -1208,7 +1208,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun handlePendingCallConfirmation(transcript: String): Boolean {
         if (pendingCallNumber.isBlank()) return false
         val answer = transcript.trim().lowercase(Locale.ROOT)
-        val isDifferentCommand = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ)").containsMatchIn(transcript)
+        val isDifferentCommand = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set)\\b|\\byoutube\\b.*\\b(?:play|search|par)\\b|\\b(?:chalao|bajao|kholo|khol do)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ)").containsMatchIn(transcript)
         if (isDifferentCommand) {
             pendingCallNumber = ""
             pendingCallName = ""
