@@ -238,7 +238,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     }
                     override fun onError(error: Int) {
                         isListening = false
-                        if (activeSession) { statusText = "Active — 2m timeout · retrying"; scheduleFollowUpListen(2500L) }
+                        if (activeSession) { statusText = "Active — 2m timeout · retrying"; if (storyText.isNotBlank()) scheduleStoryStopListening() else scheduleFollowUpListen(2500L) }
                         else statusText = "Speech error ($error). Please try again."
                     }
                     override fun onResults(results: Bundle?) {
@@ -854,7 +854,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun generateAndTellStory(request: String) {
         if (storyBusy) return
         val friendName = Regex("(?i)([\\p{L}][\\p{L}\\s\\-]{0,30})\\s+ke\\s+naam\\s+se\\s+kahani|([\\p{L}][\\p{L}\\s\\-]{0,30})\\s+के\\s+नाम\\s+से\\s+कहानी").find(request)?.let { (it.groupValues[1].ifBlank { it.groupValues[2] }).trim() }.orEmpty()
-        val recentThemes = localState.getStringSet("recent_story_themes", emptySet()).orEmpty().toList().takeLast(8)
+        val recentThemes = localState.getStringSet("recent_story_themes", mutableSetOf<String>()).orEmpty().toList().takeLast(8)
 
         storyBusy = true
         storyText = ""
