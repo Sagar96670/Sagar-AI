@@ -27,6 +27,10 @@ class JarvisWakeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            stopSelf()
+            return
+        }
         createNotificationChannel()
         startInForeground()
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { stopSelf(); return }
