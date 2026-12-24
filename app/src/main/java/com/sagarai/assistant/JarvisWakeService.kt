@@ -125,8 +125,8 @@ class JarvisWakeService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Sagar-AI · Jarvis")
-            .setContentText(when { !listeningEnabled -> "Sleeping · listener paused."; waitingForCommand -> "Active session · assistant listening."; else -> "Sleeping · say Hey Jarvis." })
+            .setContentTitle("Sagar-AI · $wakeWord")
+            .setContentText(when { !listeningEnabled -> "Sleeping · listener paused."; waitingForCommand -> "Active session · assistant listening."; else -> "Sleeping · say $wakeWord." })
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -273,7 +273,7 @@ class JarvisWakeService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "Jarvis wake word", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(CHANNEL_ID, "Custom wake word", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
