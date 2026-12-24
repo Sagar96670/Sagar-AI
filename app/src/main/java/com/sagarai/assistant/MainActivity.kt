@@ -18,6 +18,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -84,6 +85,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var storyText by mutableStateOf("")
     private var storyStatus by mutableStateOf("")
     private var storyBusy by mutableStateOf(false)
+    private var wakeWord by mutableStateOf("jarvis")
+    private var voiceQualityNote by mutableStateOf("Checking installed voice quality…")
     private val sessionHandler = Handler(Looper.getMainLooper())
     private var lastSessionActivity = 0L
     private val sessionTimeout = Runnable { if (activeSession && System.currentTimeMillis() - lastSessionActivity >= 120000L) sleepActiveSession() }
@@ -211,6 +214,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         busyMode = localState.getBoolean("busy_mode", false)
         voiceSpeed = localState.getFloat("tts_voice_speed", 0.88f).coerceIn(0.85f, 0.92f)
         ttsHindi = localState.getBoolean("tts_hindi_locale", true)
+        wakeWord = localState.getString(JarvisWakeService.KEY_WAKE_WORD, "jarvis") ?: "jarvis"
         alwaysListen = localState.getBoolean("always_listen", false)
         missedSummary = localState.getString("last_missed_summary", "No missed-call summary recorded yet.")
             ?: "No missed-call summary recorded yet."
@@ -662,6 +666,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                         fontSize = 11.sp
                                     )
                                     Spacer(Modifier.height(18.dp))
+                                    Text("WAKE WORD", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
+                                    Text("Current wake word: $wakeWord", color = Color.White, fontSize = 13.sp)
+                                    OutlinedTextField(value = wakeWord, onValueChange = { wakeWord = it.lowercase(Locale.ROOT).take(24) }, modifier = Modifier.fillMaxWidth(), label = { Text("Custom wake word") }, singleLine = true)
+                                    OutlinedButton(onClick = { saveWakeWord(wakeWord) }, modifier = Modifier.fillMaxWidth()) { Text("SAVE WAKE WORD") }
+                                    Spacer(Modifier.height(12.dp))
                                     Text("VOICE OUTPUT", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
                                     Text("Voice Speed: ${String.format(Locale.US, "%.2f", voiceSpeed)}×", color = Color.White, fontSize = 13.sp)
                                     Slider(
@@ -674,6 +683,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                         valueRange = 0.85f..0.92f,
                                         steps = 6
                                     )
+                                    Text(voiceQualityNote, color = Color(0xFFFFC66D), fontSize = 11.sp)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -827,6 +837,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun generateAndTellStory(request: String) {
         if (storyBusy) return
+        val friendName = Regex("(?i)([\\p{L}][\\p{L}\\s\\-]{0,30})\\s+ke\\s+naam\\s+se\\s+kahani|([\\p{L}][\\p{L}\\s\\-]{0,30})\\s+के\\s+नाम\\s+से\\s+कहानी").find(request)?.let { (it.groupValues[1].ifBlank { it.groupValues[2] }).trim() }.orEmpty()
+        val recentThemes = localState.getStringSet("recent_story_themes", emptySet()).orEmpty().toList().takeLast(8)
+
         storyBusy = true
         storyText = ""
         storyStatus = "Kahani likh raha hoon…"
@@ -834,18 +847,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             try {
                 val key = secureKeyStore.readApiKey(selectedProvider)
                 val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
-                val generated = if (!key.isNullOrBlank()) aiBrain.askConversation(provider, key, emptyList(), "Write a complete short Hindi/Hinglish story in 120-180 words with a clear ending. Return only the story. Request: " + request) else localShortStory()
-                storyText = generated.trim().ifBlank { localShortStory() }
+                val avoid = recentThemes.joinToString(", ").ifBlank { "none yet" }
+                val storyPrompt = "Write a fresh, original Hindi/Hinglish short story (120-180 words), with a clear ending. Avoid repeating these recent themes: $avoid. " + (if (friendName.isNotBlank()) "Make $friendName an important named character and dedicate the story to them. " else "") + "Request: $request. Return only story text."
+                val generated = if (!key.isNullOrBlank()) aiBrain.askConversation(provider, key, emptyList(), storyPrompt) else localShortStory(friendName)
+                storyText = generated.trim().ifBlank { localShortStory(friendName) }
+                localState.edit().putStringSet("recent_story_themes", (recentThemes + storyText.take(90)).takeLast(8).toSet()).apply()
                 storyStatus = "Story ready · sentence-by-sentence voice playback"
                 speakStory(storyText)
             } catch (_: Exception) {
-                storyText = localShortStory()
+                storyText = localShortStory(friendName)
                 storyStatus = "AI unavailable · local story fallback · retry voice below"
                 speakStory(storyText)
             } finally { storyBusy = false }
         }
     }
-    private fun localShortStory() = "Ek gaon mein Meera naam ki ladki rehti thi. Ek din use raste mein ek zakhmi chidiya mili. Meera use ghar le aayi, paani diya aur uske pankh par marham lagaya. Kuch din baad chidiya phir se udne lagi. Meera ne use khule aasman mein chhod diya. Agli subah uske aangan mein kai chidiyaen aakar chahchahane lagi. Meera samajh gayi ki daya kabhi bekaar nahi jaati. Chhoti si madad bhi kisi ki zindagi badal sakti hai."
+    private fun localShortStory(friendName: String = ""): String {
+        val hero = friendName.ifBlank { "Meera" }
+        return "Ek gaon mein $hero naam ka ek dayalu dost rehta tha. Ek din use raste mein ek zakhmi chidiya mili. Meera use ghar le aayi, paani diya aur uske pankh par marham lagaya. Kuch din baad chidiya phir se udne lagi. Meera ne use khule aasman mein chhod diya. Agli subah uske aangan mein kai chidiyaen aakar chahchahane lagi. Meera samajh gayi ki daya kabhi bekaar nahi jaati. Chhoti si madad bhi kisi ki zindagi badal sakti hai."
+    }
     private fun speakStory(story: String) {
         val engine = textToSpeech
         if (engine == null) { storyStatus = "TTS not ready · story text remains visible."; return }
@@ -854,7 +873,43 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         parts.forEachIndexed { index, part ->
             if (engine.speak(part, if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "story-" + index) == TextToSpeech.ERROR) storyStatus = "TTS error · story text visible; tap retry."
         }
+        storyStatus = "Playing story · ${parts.size} sentences queued"
         markSessionActivity()
+    }
+
+    private fun stopStoryPlayback() {
+        textToSpeech?.stop()
+        storyBusy = false
+        storyText = ""
+        storyStatus = "Story stopped."
+        statusText = "Story playback stopped."
+    }
+
+    private fun isStoryStopRequest(text: String) = Regex("(?i)\\b(ruko|ruk jao|mat sunao|stop story|band karo|bas)\\b|रुको|रुक जाओ|मत सुनाओ|बंद करो").containsMatchIn(text)
+
+    private fun isWakeWordSuggestionRequest(text: String) = Regex("(?i)(kis naam se bulaun|kya bulaun|what should i call you|suggest.*wake word)").containsMatchIn(text)
+
+    private fun suggestAndSaveWakeWord() {
+        saveWakeWord("mitra")
+        speak("Tum mujhe Mitra bula sakte ho. Maine wake word Mitra save kar diya hai.")
+    }
+
+    private fun handleWakeWordRename(text: String): Boolean {
+        val match = Regex("(?i)(?:ab main tumhe|main tumhe|tumhara naam|tumhe)\\s+([\\p{L}][\\p{L}0-9_-]{1,23})(?:\\s+(?:bulaunga|bulaungi|bulaunga|hai|kahunga|kahungi))?").find(text) ?: return false
+        val candidate = match.groupValues[1].trim().lowercase(Locale.ROOT)
+        if (candidate in setOf("kis", "kya", "kaise", "please", "hello", "hey", "jarvis")) return false
+        saveWakeWord(candidate)
+        speak("Theek hai Sagar, ab mera naam $candidate hai. Purana wake word band ho gaya.")
+        return true
+    }
+
+    private fun saveWakeWord(value: String) {
+        val clean = value.trim().lowercase(Locale.ROOT).replace(Regex("[^\\p{L}0-9_-]"), "").take(24)
+        if (clean.length < 2) { statusText = "Wake word kam se kam 2 characters ka hona chahiye."; return }
+        wakeWord = clean
+        localState.edit().putString(JarvisWakeService.KEY_WAKE_WORD, clean).apply()
+        try { startService(Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_REFRESH_WAKE_WORD)) } catch (_: Exception) { }
+        statusText = "Wake word saved: $clean"
     }
 
     private fun resumeJarvisWakeServiceAfterCommand() {
@@ -869,7 +924,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun processTranscript(transcript: String) {
         markSessionActivity()
-        if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, Jarvis sleeping."); return }
+        if (handleWakeWordRename(transcript)) return
+        if (isWakeWordSuggestionRequest(transcript)) { suggestAndSaveWakeWord(); return }
+        if (isStoryStopRequest(transcript)) { stopStoryPlayback(); return }
+        if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, main sleeping mode mein ja raha hoon."); return }
         if (isStoryRequest(transcript)) { generateAndTellStory(transcript); return }
         if (handlePendingCallConfirmation(transcript)) return
         if (pendingCallClarification) {
@@ -1064,6 +1122,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun sendChatMessage() {
         val question = chatQuestion.trim()
         if (question.isBlank() || isChatBusy) return
+        if (handleWakeWordRename(question)) { chatHistory = chatHistory + (question to "Wake word updated to $wakeWord."); return }
+        if (isWakeWordSuggestionRequest(question)) { suggestAndSaveWakeWord(); chatHistory = chatHistory + (question to "You can call me $wakeWord."); return }
+        if (isStoryStopRequest(question)) { stopStoryPlayback(); chatHistory = chatHistory + (question to "Story playback stopped."); return }
         if (isStoryRequest(question)) {
             chatHistory = chatHistory + (question to "Story generated below. Audio playback starts automatically.")
             chatQuestion = ""
@@ -1368,9 +1429,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val engine = textToSpeech ?: return
         engine.setSpeechRate(voiceSpeed.coerceIn(0.85f, 0.92f))
         engine.setPitch(0.98f)
-        val locale = if (ttsHindi) Locale.forLanguageTag("hi-IN") else Locale.forLanguageTag("en-IN")
-        val result = engine.setLanguage(locale)
-        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) engine.setLanguage(Locale.US)
+        val language = if (ttsHindi) "hi" else "en"
+        val preferred = engine.voices.orEmpty().filter { it.locale.language == language }
+            .sortedWith(compareByDescending<Voice> { it.locale.country == "IN" }.thenByDescending { !it.isNetworkConnectionRequired }.thenByDescending { it.quality })
+            .firstOrNull()
+        if (preferred != null) {
+            engine.voice = preferred
+            voiceQualityNote = if (preferred.quality >= Voice.QUALITY_NORMAL) "Voice selected: ${preferred.name}. Naturalness depends on your installed TTS engine." else "Selected device voice may sound robotic; install a higher-quality Hindi/India voice in system Text-to-Speech settings."
+        } else {
+            val result = engine.setLanguage(Locale.forLanguageTag(if (ttsHindi) "hi-IN" else "en-IN"))
+            voiceQualityNote = if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) "Hindi/India voice unavailable; device may use a robotic fallback. Install voice data in Android TTS settings." else "Using the best available device voice; quality depends on installed TTS engine."
+        }
     }
 
     override fun onInit(status: Int) {
