@@ -31,9 +31,16 @@ class ActionDispatcher(private val context: Context) {
                 val uri = Uri.Builder().scheme("https").authority("www.youtube.com")
                     .appendPath("results").appendQueryParameter("search_query", search).build()
                 context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    SagarAccessibilityService.clickFirstYouTubeVideoResult()
-                }, 1800L)
+                val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                val retryClick = object : Runnable {
+                    private var attempts = 0
+                    override fun run() {
+                        if (SagarAccessibilityService.clickFirstYouTubeVideoResult() || attempts >= 3) return
+                        attempts += 1
+                        handler.postDelayed(this, 700L)
+                    }
+                }
+                handler.postDelayed(retryClick, 1600L)
                 "YouTube search opened for $search. The first video result will be tapped if Accessibility is enabled."
             }
 
