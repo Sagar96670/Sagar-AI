@@ -99,38 +99,78 @@ class SagarAccessibilityService : AccessibilityService() {
         return setNodeText(node, caption)
     }
 
-    private fun clickFirstYouTubeVideoResult(): Boolean {
+    private fun clickFirstYouTubeVideoResult(query: String): Boolean {
         val root = rootInActiveWindow ?: return false
         if (root.packageName?.toString() != "com.google.android.youtube") return false
         val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
-        collectVideoCandidates(root, candidates)
-        val chosen = candidates.minWithOrNull(
-            compareBy<Pair<Int, AccessibilityNodeInfo>> { candidate ->
-                android.graphics.Rect().also { candidate.second.getBoundsInScreen(it) }.top
-            }
-                .thenByDescending { it.first }
-        )?.second ?: return false
-        candidates.filter { it.second !== chosen }.forEach { it.second.recycle() }
-        return clickNodeOrParent(chosen)
+        collectVideoCandidates(root, query, candidates)
+        val sorted = candidates.sortedWith(
+            compareByDescending<Pair<Int, AccessibilityNodeInfo>> { it.first }
+                .thenBy { candidate -> android.graphics.Rect().also { candidate.second.getBoundsInScreen(it) }.top }
+        )
+        for ((index, candidate) in sorted.withIndex()) {
+            val clicked = clickNodeOrParent(candidate.second)
+            sorted.filterIndexed { i, _ -> i != index }.forEach { it.second.recycle() }
+            if (clicked) return true
+        }
+        return false
     }
 
-    private fun collectVideoCandidates(node: AccessibilityNodeInfo, output: MutableList<Pair<Int, AccessibilityNodeInfo>>) {
+    private fun collectVideoCandidates(
+        node: AccessibilityNodeInfo,
+        query: String,
+        output: MutableList<Pair<Int, AccessibilityNodeInfo>>
+    ) {
         if (node.isVisibleToUser && node.isEnabled && node.isClickable) {
-            val label = listOfNotNull(node.contentDescription?.toString(), node.text?.toString()).joinToString(" ").trim()
+            val label = listOfNotNull(node.contentDescription?.toString(), node.text?.toString())
+                .joinToString(" ").trim()
             val lower = label.lowercase()
-            val excluded = listOf("home", "shorts", "subscriptions", "library", "explore", "search", "create", "notifications").any { lower == it || lower.startsWith(it + ",") }
-            if (label.length >= 18 && !excluded) {
-                val score = (if (lower.contains("views") || lower.contains("view") || lower.contains("दृश्य")) 100 else 0) +
-                    (if (lower.contains("ago") || lower.contains("hour") || lower.contains("day") || lower.contains("week")) 30 else 0) +
-                    (if (Regex("\\d{1,2}:\\d{2}").containsMatchIn(label)) 25 else 0) +
-                    (if (lower.contains("video") || lower.contains("song") || lower.contains("music")) 10 else 0) + label.length.coerceAtMost(40)
+            val blocked = listOf("sponsored", "sponsor", "advertisement", "install", "reels", "shorts")
+                .any { Regex("(^|[^a-z])" + Regex.escape(it) + "([^a-z]|$)").containsMatchIn(lower) } ||
+                lower == "ad" || lower.startsWith("ad ·") || lower.startsWith("ad,") ||
+                lower.contains("watch now") || lower.contains("watch on")
+            val blockedAncestor = hasBlockedVideoAncestor(node)
+            val tokens = query.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
+                .filter { it.length >= 2 }.distinct()
+            val matchedTokens = tokens.count { lower.contains(it) }
+            val queryMatch = tokens.isNotEmpty() && matchedTokens >= minOf(2, tokens.size)
+            val songLike = listOf("song", "music", "audio", "official video", "lyrical", "lyrics", "गाना", "गीत")
+                .any { lower.contains(it) }
+            val videoEvidence = lower.contains("views") || lower.contains("view") ||
+                lower.contains("ago") || Regex("\\d{1,2}:\\d{2}").containsMatchIn(label) || songLike
+            if (label.length >= 8 && !blocked && !blockedAncestor && (queryMatch || songLike || videoEvidence)) {
+                val score = (if (queryMatch) 1000 + matchedTokens * 100 else 0) +
+                    (if (songLike) 180 else 0) +
+                    (if (Regex("\\d{1,2}:\\d{2}").containsMatchIn(label)) 35 else 0) +
+                    (if (lower.contains("views") || lower.contains("view")) 20 else 0) +
+                    label.length.coerceAtMost(60)
                 output.add(score to AccessibilityNodeInfo.obtain(node))
             }
         }
         for (index in 0 until node.childCount) {
             val child = node.getChild(index) ?: continue
-            collectVideoCandidates(child, output)
+            collectVideoCandidates(child, query, output)
             child.recycle()
+        }
+    }
+
+    private fun hasBlockedVideoAncestor(node: AccessibilityNodeInfo): Boolean {
+        var parent = node.parent
+        var depth = 0
+        try {
+            while (parent != null && depth++ < 7) {
+                val text = listOfNotNull(parent.text?.toString(), parent.contentDescription?.toString())
+                    .joinToString(" ").lowercase()
+                val blocked = listOf("sponsored", "advertisement", "install", "reels", "shorts", "watch now")
+                    .any { text.contains(it) } || Regex("(^|[^a-z])ad([^a-z]|$)").containsMatchIn(text)
+                if (blocked) return true
+                val next = parent.parent
+                parent.recycle()
+                parent = next
+            }
+            return false
+        } finally {
+            parent?.recycle()
         }
     }
     private fun findSingleEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -215,8 +255,8 @@ class SagarAccessibilityService : AccessibilityService() {
         @Volatile
         private var activeInstance: SagarAccessibilityService? = null
 
-        fun clickFirstYouTubeVideoResult(): Boolean =
-            activeInstance?.clickFirstYouTubeVideoResult() == true
+        fun clickFirstYouTubeVideoResult(query: String): Boolean =
+            activeInstance?.clickFirstYouTubeVideoResult(query) == true
 
         fun fillSearchInActiveApp(expectedPackage: String, query: String): Boolean =
             activeInstance?.fillSearchQuery(expectedPackage, query) == true
