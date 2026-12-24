@@ -865,21 +865,27 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
                 val avoid = recentThemes.joinToString(", ").ifBlank { "none yet" }
                 val storyPrompt = "Write a fresh, original Hindi/Hinglish short story (120-180 words), with a clear ending. Avoid repeating these recent themes: $avoid. " + (if (friendName.isNotBlank()) "Make $friendName an important named character and dedicate the story to them. " else "") + "Request: $request. Return only story text."
-                val generated = if (!key.isNullOrBlank()) aiBrain.askConversation(provider, key, emptyList(), storyPrompt) else localShortStory(friendName)
-                storyText = generated.trim().ifBlank { localShortStory(friendName) }
+                val generated = if (!key.isNullOrBlank()) aiBrain.askConversation(provider, key, emptyList(), storyPrompt) else localShortStory(friendName, recentThemes)
+                storyText = generated.trim().ifBlank { localShortStory(friendName, recentThemes) }
                 localState.edit().putStringSet("recent_story_themes", (recentThemes + storyText.take(90)).takeLast(8).toSet()).apply()
                 storyStatus = "Story ready · sentence-by-sentence voice playback"
                 speakStory(storyText)
             } catch (_: Exception) {
-                storyText = localShortStory(friendName)
+                storyText = localShortStory(friendName, recentThemes)
                 storyStatus = "AI unavailable · local story fallback · retry voice below"
                 speakStory(storyText)
             } finally { storyBusy = false }
         }
     }
-    private fun localShortStory(friendName: String = ""): String {
+    private fun localShortStory(friendName: String = "", avoid: List<String> = emptyList()): String {
         val hero = friendName.ifBlank { "Meera" }
-        return "Ek gaon mein $hero naam ka ek dayalu dost rehta tha. Ek din use raste mein ek zakhmi chidiya mili. $hero use ghar le aaya, paani diya aur uske pankh par marham lagaya. Kuch din baad chidiya phir se udne lagi. $hero ne use khule aasman mein chhod diya. Agli subah uske aangan mein kai chidiyaen aakar chahchahane lagi. $hero samajh gaya ki daya kabhi bekaar nahi jaati. Chhoti si madad bhi kisi ki zindagi badal sakti hai."
+        val options = listOf(
+            "Ek din $hero ko jungle ke kinare ek purana naksha mila. Naksha ek sookhe talab tak le gaya. $hero ne gaon walon ke saath milkar mitti saaf ki aur paani ka purana raasta khol diya. Kuch hi din mein talab bhar gaya aur gaon ke kheton mein hariyali laut aayi. Sabne $hero ko dhanyavaad diya. $hero ne kaha ki milkar kaam karne se mushkil raaste bhi aasaan ho jaate hain.",
+            "Ek baar $hero ko bazaar mein ek chhota sa purse mila. Usmein paise ke saath ek purani tasveer thi. $hero ne tasveer par likhe pate ki madad se purse uske malik tak pahunchaya. Malik ek buzurg aadmi the jo dawa lene aaye the. Unki aankhon mein khushi dekhkar $hero ka din ban gaya. Us din $hero ne seekha ki imaandari ka inaam dil ka sukoon hota hai.",
+            "Gaon ke school mein science mela hone wala tha. $hero ke paas mehange samaan nahi the, phir bhi usne purani bottle aur cardboard se baarish ka paani jama karne ka model banaya. Mela mein sabko uska idea pasand aaya. Teacher ne use samjhaya ki achhe ideas ke liye mehange samaan nahi, soch aur mehnat chahiye. $hero ne apna model gaon ke bagiche mein lagwa diya."
+        )
+        return options.firstOrNull { candidate -> avoid.none { it.take(32).equals(candidate.take(32), ignoreCase = true) } }
+            ?: options[avoid.size % options.size]
     }
     private fun speakStory(story: String) {
         val engine = textToSpeech
