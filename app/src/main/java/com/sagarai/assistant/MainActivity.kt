@@ -18,6 +18,8 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.media.AudioManager
+import android.media.AudioAttributes
 import android.speech.tts.Voice
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -64,6 +67,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.json.JSONArray
 import java.util.Locale
 import java.io.ByteArrayOutputStream
 import java.text.DateFormat
@@ -81,6 +85,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var statusText by mutableStateOf("Sagar-AI systems ready")
     private var jsonLog by mutableStateOf("{ }")
     private var isListening by mutableStateOf(false)
+    private var recognitionStarting = false
+    private var isTtsSpeaking = false
+    private var speechSequence = 0L
+    private var finalSpeechUtteranceId = ""
+    private val audioManager by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
+    private val recognitionAudioFocusListener = AudioManager.OnAudioFocusChangeListener { }
     private var activeSession by mutableStateOf(false)
     private var storyText by mutableStateOf("")
     private var storyStatus by mutableStateOf("")
@@ -90,8 +100,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val sessionHandler = Handler(Looper.getMainLooper())
     private var lastSessionActivity = 0L
     private val sessionTimeout = Runnable { if (activeSession && System.currentTimeMillis() - lastSessionActivity >= 120000L) sleepActiveSession() }
-    private val followUpRunnable = Runnable { if (activeSession && System.currentTimeMillis() - lastSessionActivity < 120000L && !isListening && textToSpeech?.isSpeaking != true) requestOrStartListening() }
-    private val storyStopListenRunnable = Runnable { if (activeSession && storyText.isNotBlank() && textToSpeech?.isSpeaking == true && !isListening) requestOrStartListening() }
+    private val followUpRunnable = Runnable { if (activeSession && System.currentTimeMillis() - lastSessionActivity < 120000L && !isListening && !recognitionStarting && !isTtsSpeaking && textToSpeech?.isSpeaking != true) requestOrStartListening() }
+    private val storyStopListenRunnable = Runnable { if (activeSession && storyText.isNotBlank() && textToSpeech?.isSpeaking != true && !isListening && !recognitionStarting) requestOrStartListening() }
     private var alwaysListen by mutableStateOf(false)
     private var pendingWakeEnable = false
     private var showSettings by mutableStateOf(false)
@@ -108,6 +118,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var missedSummary by mutableStateOf("No missed-call summary recorded yet.")
     private var missedSummaryInput by mutableStateOf("")
     private var accessibilityEnabled by mutableStateOf(false)
+    private var showAccessibilityDialog by mutableStateOf(false)
+    private var accessibilityPromptReason by mutableStateOf("This action needs Sagar-AI Accessibility Service.")
+    private var pendingAccessibilityCommand: AssistantCommand? = null
     private var permissionRefresh by mutableStateOf(0)
     private var missedCallDetails by mutableStateOf("")
     private var zomatoQuery by mutableStateOf("")
@@ -115,8 +128,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var workflowMessage by mutableStateOf("")
     private var isGeneratingCaption by mutableStateOf(false)
     private var isSummarizingCall by mutableStateOf(false)
-    private var voiceSpeed by mutableStateOf(0.88f)
+    private var voiceSpeed by mutableStateOf(0.94f)
     private var voicePitch by mutableStateOf(0.98f)
+    private var voiceGender by mutableStateOf("female")
     private var ttsHindi by mutableStateOf(true)
     private var chatQuestion by mutableStateOf("")
     private var chatHistory by mutableStateOf(listOf<Pair<String, String>>())
@@ -215,8 +229,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         actionDispatcher = ActionDispatcher(this)
         selectedProvider = secureKeyStore.getProvider()
         busyMode = localState.getBoolean("busy_mode", false)
-        voiceSpeed = localState.getFloat("tts_voice_speed", 0.88f).coerceIn(0.85f, 0.92f)
+        voiceSpeed = localState.getFloat("tts_voice_speed", 0.94f).coerceIn(0.85f, 1.05f)
         voicePitch = localState.getFloat("tts_voice_pitch", 0.98f).coerceIn(0.90f, 1.10f)
+        voiceGender = localState.getString("tts_voice_gender", "female") ?: "female"
+        chatHistory = loadChatHistory()
         ttsHindi = localState.getBoolean("tts_hindi_locale", true)
         wakeWord = localState.getString(JarvisWakeService.KEY_WAKE_WORD, "jarvis") ?: "jarvis"
         alwaysListen = localState.getBoolean("always_listen", false)
@@ -229,6 +245,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
+                        recognitionStarting = false
                         isListening = true
                         statusText = "Listening…"
                     }
@@ -237,15 +254,29 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
                     override fun onEndOfSpeech() {
                         isListening = false
+                        recognitionStarting = false
+                        abandonRecognitionAudioFocus()
                         statusText = "Sending transcript to $selectedProvider…"
                     }
                     override fun onError(error: Int) {
                         isListening = false
-                        if (activeSession) { statusText = "Active — 2m timeout · retrying"; if (storyText.isNotBlank()) scheduleStoryStopListening() else scheduleFollowUpListen(2500L) }
-                        else statusText = "Speech error ($error). Please try again."
+                        recognitionStarting = false
+                        abandonRecognitionAudioFocus()
+                        if (activeSession) {
+                            val retryDelay = when (error) {
+                                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 400L
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_CLIENT -> 900L
+                                else -> 1200L
+                            }
+                            scheduleFollowUpListen(retryDelay)
+                        } else if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                            statusText = "Speech recognition interrupted. Tap the microphone to try again."
+                        }
                     }
                     override fun onResults(results: Bundle?) {
                         isListening = false
+                        recognitionStarting = false
+                        abandonRecognitionAudioFocus()
                         val result = results
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()
@@ -253,6 +284,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             heardText = result
                             markSessionActivity()
                             processTranscript(result)
+                        } else if (activeSession) {
+                            scheduleFollowUpListen(400L)
                         } else {
                             statusText = "I couldn't understand. Please try again."
                         }
@@ -280,6 +313,22 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             .padding(22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        if (showAccessibilityDialog) {
+                            AlertDialog(
+                                onDismissRequest = { showAccessibilityDialog = false },
+                                title = { Text("Enable Sagar-AI Accessibility") },
+                                text = { Text("$accessibilityPromptReason\n\nSettings mein Installed apps / Downloaded apps ke andar Sagar-AI ko ON karein, phir yahan wapas aayein. Android permission ko app khud enable nahi kar sakta.") },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        showAccessibilityDialog = false
+                                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                    }) { Text("OPEN SETTINGS") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showAccessibilityDialog = false }) { Text("NOT NOW") }
+                                }
+                            )
+                        }
                         Spacer(Modifier.height(24.dp))
                         Text(
                             "SAGAR-AI",
@@ -715,6 +764,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                     Text("VOICE OUTPUT", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
                                     Text("Voice Speed: ${String.format(Locale.US, "%.2f", voiceSpeed)}×", color = Color.White, fontSize = 13.sp)
                                     Text("Voice Pitch: ${String.format(Locale.US, "%.2f", voicePitch)}×", color = Color.White, fontSize = 13.sp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(if (voiceGender == "female") "Female voice · Ladki ki awaaz" else "Male voice · Ladke ki awaaz", color = Color.White, fontWeight = FontWeight.Medium)
+                                            Text("Uses the closest matching installed neural/device voice when the TTS engine exposes gender metadata.", color = Color(0xFF9DB7CC), fontSize = 10.sp)
+                                        }
+                                        Switch(
+                                            checked = voiceGender == "male",
+                                            onCheckedChange = { male ->
+                                                voiceGender = if (male) "male" else "female"
+                                                localState.edit().putString("tts_voice_gender", voiceGender).apply()
+                                                applyTtsPreferences()
+                                            }
+                                        )
+                                    }
                                     Slider(
                                         value = voicePitch,
                                         onValueChange = { value ->
@@ -732,7 +799,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                             localState.edit().putFloat("tts_voice_speed", value).apply()
                                             applyTtsPreferences()
                                         },
-                                        valueRange = 0.85f..0.92f,
+                                        valueRange = 0.85f..1.05f,
                                         steps = 6
                                     )
                                     Text(voiceQualityNote, color = Color(0xFFFFC66D), fontSize = 11.sp)
@@ -889,7 +956,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         lastSessionActivity = System.currentTimeMillis()
         sessionHandler.removeCallbacks(sessionTimeout)
         sessionHandler.postDelayed(sessionTimeout, 120000L)
-        statusText = "Active — 2m timeout"
+        statusText = "Conversation active · ready when you are"
     }
     private fun scheduleFollowUpListen(delay: Long) {
         if (!activeSession || isFinishing) return
@@ -899,6 +966,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun sleepActiveSession() {
         activeSession = false
         isListening = false
+        recognitionStarting = false
+        isTtsSpeaking = false
+        abandonRecognitionAudioFocus()
         sessionHandler.removeCallbacks(sessionTimeout)
         sessionHandler.removeCallbacks(followUpRunnable)
         sessionHandler.removeCallbacks(storyStopListenRunnable)
@@ -1500,34 +1570,84 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun requestRecognitionAudioFocus() {
+        try {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                recognitionAudioFocusListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+            )
+        } catch (_: Exception) { }
+    }
+
+    private fun abandonRecognitionAudioFocus() {
+        try {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(recognitionAudioFocusListener)
+        } catch (_: Exception) { }
+    }
+
     private fun startListening() {
+        if (recognitionStarting || isListening || isTtsSpeaking || textToSpeech?.isSpeaking == true) return
         val recognizer = speechRecognizer ?: run {
             statusText = "Speech recognition is unavailable."
             return
         }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (ttsHindi) "hi-IN" else "en-IN")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
         }
         try {
+            recognitionStarting = true
+            isListening = true
+            sessionHandler.removeCallbacks(followUpRunnable)
+            requestRecognitionAudioFocus()
+            statusText = "Listening…"
             recognizer.startListening(intent)
         } catch (exception: Exception) {
             isListening = false
-            statusText = "Couldn't start listening: ${exception.localizedMessage}"
+            recognitionStarting = false
+            abandonRecognitionAudioFocus()
+            statusText = "Couldn't start listening. Tap to retry."
+            if (activeSession) scheduleFollowUpListen(900L)
         }
     }
 
     private fun speak(message: String) {
-        val engine = textToSpeech ?: run { if (activeSession) scheduleFollowUpListen(2500L); return }
+        val engine = textToSpeech ?: run { if (activeSession) scheduleFollowUpListen(700L); return }
         val chunks = splitForSpeech(message)
         if (chunks.isEmpty()) return
+        sessionHandler.removeCallbacks(followUpRunnable)
+        sessionHandler.removeCallbacks(storyStopListenRunnable)
+        if (isListening || recognitionStarting) {
+            try { speechRecognizer?.cancel() } catch (_: Exception) { }
+        }
+        isListening = false
+        recognitionStarting = false
+        abandonRecognitionAudioFocus()
+        isTtsSpeaking = true
+        try {
+            engine.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+        } catch (_: Exception) { }
         engine.stop()
+        speechSequence += 1L
+        val sequence = speechSequence
         chunks.forEachIndexed { index, chunk ->
+            val utteranceId = "sagar-ai-$sequence-$index"
+            if (index == chunks.lastIndex) finalSpeechUtteranceId = utteranceId
             engine.speak(chunk, if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
-                null, "sagar-ai-tts-$index")
+                null, utteranceId)
         }
     }
 
@@ -1552,20 +1672,41 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         return chunks
     }
 
+    private fun voiceMatchesGender(voice: Voice, gender: String): Boolean {
+        val metadata = (voice.name + " " + voice.features.orEmpty().joinToString(" ")).lowercase(Locale.ROOT)
+        return if (gender == "male") {
+            Regex("(?:^|[^a-z])male(?:$|[^a-z])|man_voice|masculine").containsMatchIn(metadata)
+        } else {
+            Regex("(?:^|[^a-z])female(?:$|[^a-z])|woman_voice|feminine").containsMatchIn(metadata)
+        }
+    }
+
     private fun applyTtsPreferences() {
         val engine = textToSpeech ?: return
-        engine.setSpeechRate(voiceSpeed.coerceIn(0.85f, 0.92f))
-        engine.setPitch(voicePitch.coerceIn(0.90f, 1.10f))
+        engine.setSpeechRate(voiceSpeed.coerceIn(0.85f, 1.05f))
+        val genderPitch = if (voiceGender == "male") 0.95f else 1.03f
+        engine.setPitch((voicePitch * genderPitch).coerceIn(0.85f, 1.15f))
         val language = if (ttsHindi) "hi" else "en"
-        val preferred = engine.voices.orEmpty().filter { it.locale.language == language }
-            .sortedWith(compareByDescending<Voice> { it.locale.country == "IN" }.thenByDescending { !it.isNetworkConnectionRequired }.thenByDescending { it.quality })
-            .firstOrNull()
+        val candidates = engine.voices.orEmpty().filter { it.locale.language == language }
+        val genderCandidates = candidates.filter { voiceMatchesGender(it, voiceGender) }
+        val pool = genderCandidates.ifEmpty { candidates }
+        val preferred = pool.sortedWith(
+            compareByDescending<Voice> { it.quality }
+                .thenByDescending { it.locale.country == "IN" }
+                .thenByDescending { it.isNetworkConnectionRequired }
+        ).firstOrNull()
         if (preferred != null) {
             engine.voice = preferred
-            voiceQualityNote = if (preferred.quality >= Voice.QUALITY_NORMAL) "Voice selected: ${preferred.name}. Naturalness depends on your installed TTS engine." else "Selected device voice may sound robotic; install a higher-quality Hindi/India voice in system Text-to-Speech settings."
+            voiceQualityNote = when {
+                genderCandidates.isEmpty() -> "This Android TTS engine doesn't expose a matching " + voiceGender + " " + (if (ttsHindi) "Hindi" else "English") + " voice. Using its best available voice; install another neural voice engine for a closer match."
+                preferred.quality >= Voice.QUALITY_HIGH -> "Using high-quality " + preferred.name + ". Naturalness still depends on the installed TTS engine and network voice availability."
+                else -> "Using " + preferred.name + ". For a more natural voice, install a high-quality neural hi-IN/en-IN voice in Android Text-to-Speech settings."
+            }
         } else {
             val result = engine.setLanguage(Locale.forLanguageTag(if (ttsHindi) "hi-IN" else "en-IN"))
-            voiceQualityNote = if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) "Hindi/India voice unavailable; device may use a robotic fallback. Install voice data in Android TTS settings." else "Using the best available device voice; quality depends on installed TTS engine."
+            voiceQualityNote = if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED)
+                "No suitable " + (if (ttsHindi) "Hindi" else "English") + " voice is installed. Install voice data in Android Text-to-Speech settings."
+            else "No gender-labelled voice is exposed by this TTS engine; selected its language fallback."
         }
     }
 
@@ -1573,14 +1714,25 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (status == TextToSpeech.SUCCESS) {
             applyTtsPreferences()
             textToSpeech?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) { }
+                override fun onStart(utteranceId: String?) {
+                    runOnUiThread { isTtsSpeaking = true }
+                }
                 override fun onDone(utteranceId: String?) {
-                    runOnUiThread { if (activeSession) { markSessionActivity(); scheduleFollowUpListen(500L) } }
+                    runOnUiThread {
+                        if (utteranceId == finalSpeechUtteranceId) {
+                            isTtsSpeaking = false
+                            if (storyText.isNotBlank()) storyStatus = "Story playback finished. You can continue speaking."
+                            if (activeSession) { markSessionActivity(); scheduleFollowUpListen(400L) }
+                        }
+                    }
                 }
                 override fun onError(utteranceId: String?) {
                     runOnUiThread {
-                        if (storyText.isNotBlank()) storyStatus = "TTS playback failed · story text is visible; retry voice."
-                        if (activeSession) scheduleFollowUpListen(2500L)
+                        if (utteranceId == finalSpeechUtteranceId) {
+                            isTtsSpeaking = false
+                            if (storyText.isNotBlank()) storyStatus = "TTS playback failed · story text is visible; retry voice."
+                            if (activeSession) scheduleFollowUpListen(500L)
+                        }
                     }
                 }
             })
@@ -1589,6 +1741,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         sessionHandler.removeCallbacksAndMessages(null)
+        recognitionStarting = false
+        isListening = false
+        isTtsSpeaking = false
+        abandonRecognitionAudioFocus()
         speechRecognizer?.destroy()
         speechRecognizer = null
         textToSpeech?.stop()
