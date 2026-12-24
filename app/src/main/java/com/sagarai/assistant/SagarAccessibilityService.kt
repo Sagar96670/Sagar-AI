@@ -130,7 +130,7 @@ class SagarAccessibilityService : AccessibilityService() {
                 .any { Regex("(^|[^a-z])" + Regex.escape(it) + "([^a-z]|$)").containsMatchIn(lower) } ||
                 lower == "ad" || lower.startsWith("ad ·") || lower.startsWith("ad,") ||
                 lower == "watch" || lower.startsWith("watch ") || lower.contains("watch now") || lower.contains("watch on")
-            val blockedAncestor = hasBlockedVideoAncestor(node)
+            val blockedAncestor = hasBlockedVideoAncestor(node) || hasBlockedVideoDescendant(node)
             val tokens = query.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
                 .filter { it.length >= 2 }.distinct()
             val matchedTokens = tokens.count { lower.contains(it) }
@@ -141,7 +141,7 @@ class SagarAccessibilityService : AccessibilityService() {
                 lower.contains("ago") || Regex("\\d{1,2}:\\d{2}").containsMatchIn(label) || songLike
             if (label.length >= 8 && !blocked && !blockedAncestor && (queryMatch || songLike || videoEvidence)) {
                 val score = (if (queryMatch) 1000 + matchedTokens * 100 else 0) +
-                    (if (songLike) 180 else 0) +
+                    (if (songLike) 1200 else 0) +
                     (if (Regex("\\d{1,2}:\\d{2}").containsMatchIn(label)) 35 else 0) +
                     (if (lower.contains("views") || lower.contains("view")) 20 else 0) +
                     label.length.coerceAtMost(60)
@@ -153,6 +153,21 @@ class SagarAccessibilityService : AccessibilityService() {
             collectVideoCandidates(child, query, output)
             child.recycle()
         }
+    }
+
+    private fun hasBlockedVideoDescendant(node: AccessibilityNodeInfo): Boolean {
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            val label = listOfNotNull(child.text?.toString(), child.contentDescription?.toString())
+                .joinToString(" ").lowercase()
+            val blocked = listOf("sponsored", "advertisement", "install", "reels", "shorts", "watch now", "watch later")
+                .any { label.contains(it) } || label.trim() == "watch" ||
+                Regex("(^|[^a-z])ad([^a-z]|$)").containsMatchIn(label)
+            val nestedBlocked = !blocked && hasBlockedVideoDescendant(child)
+            child.recycle()
+            if (blocked || nestedBlocked) return true
+        }
+        return false
     }
 
     private fun hasBlockedVideoAncestor(node: AccessibilityNodeInfo): Boolean {
