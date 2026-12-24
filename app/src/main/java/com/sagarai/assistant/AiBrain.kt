@@ -241,8 +241,10 @@ class AiBrain {
             Regex("(?i)\\b(?:kholo|khol do|kholna)\\s*$|(?:खोलो|खोल दो|खोलना)\\s*$").containsMatchIn(transcript)
         val youtubeSearch = Regex("(?i)(?:search youtube for|youtube search for)\\s+(.+)$").find(transcript)
         return when {
-            youtubeMention && videoPlayMention -> {
-                val query = cleanYouTubeQuery(transcript)
+            (youtubeMention || hasCallNegation) && videoPlayMention -> {
+                val querySource = if (youtubeMention) transcript.substringAfter(Regex("(?i)youtube|यूट्यूब").find(transcript)?.value.orEmpty(), transcript)
+                    else Regex("(?i)\\b(?:ki|that|then)\\s+(.+)$").find(transcript)?.groupValues?.getOrNull(1) ?: transcript
+                val query = cleanYouTubeQuery(querySource)
                 if (query.isBlank()) AssistantCommand("Kaunsi video ya song play karna hai? Naam bata do.", "none")
                 else AssistantCommand("YouTube par $query play kar raha hoon.", "play_youtube_video", query = query)
             }
@@ -332,8 +334,9 @@ class AiBrain {
 
     private fun cleanYouTubeQuery(raw: String): String {
         var value = raw
-        value = value.replace(Regex("(?i)\\b(?:youtube|यूट्यूब)\\b"), " ")
-            .replace(Regex("(?i)\\b(?:main|mujhe|zara|ek|please|open|opened|karke|kar ke|play|karo|chala|chalao|chala do|bajao|on|par|pe|ko|the|a)\\b"), " ")
+        val youtubeMatch = Regex("(?i)youtube|यूट्यूब").find(value)
+        if (youtubeMatch != null) value = value.substring(youtubeMatch.range.last + 1)
+        value = value.replace(Regex("(?i)\\b(?:main|mujhe|zara|ek|please|open|opened|karke|kar ke|play|karo|chala|chalao|chala do|bajao|on|par|pe|ko|the|a|call|phone|dial|lagao|lagana|mat|nahi|nahin|bol|raha|hun|ki)\\b"), " ")
             .replace(Regex("(?:खोलकर|खोल के|खोलो|चलाओ|चला दो|बजाओ|करो|मुझे|ज़रा|जरा|एक|मैं|में|पर|को)"), " ")
             .replace(Regex("\\s+"), " ").trim()
         value = value.replace(Regex("(?i)^(?:video|song|music)\\s*$"), "")
