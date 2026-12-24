@@ -208,7 +208,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                     Button(
                                         onClick = {
                                             try {
-                                                secureKeyStore.saveApiKey(apiKeyInput.trim())
+                                                secureKeyStore.saveApiKey(selectedProvider, apiKeyInput.trim())
                                                 apiKeyInput = ""
                                                 settingsMessage = "API key encrypted and saved on this device."
                                             } catch (error: Exception) {
@@ -220,7 +220,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                     ) { Text("SAVE ENCRYPTED API KEY") }
                                     TextButton(
                                         onClick = {
-                                            secureKeyStore.clearApiKey()
+                                            secureKeyStore.clearApiKey(selectedProvider)
                                             apiKeyInput = ""
                                             settingsMessage = "Saved API key cleared from this device."
                                         }
@@ -290,7 +290,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun processTranscript(transcript: String) {
-        val apiKey = secureKeyStore.readApiKey()
+        val apiKey = secureKeyStore.readApiKey(selectedProvider)
         if (apiKey.isNullOrBlank()) {
             statusText = "Add your $selectedProvider API key in Settings first."
             speak("Please add your API key in settings first.")
