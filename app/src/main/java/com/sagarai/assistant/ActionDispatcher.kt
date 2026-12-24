@@ -45,6 +45,30 @@ class ActionDispatcher(private val context: Context) {
             }
             "open_app" -> openInstalledApp(command.query)
             "close_app" -> safelyCloseApp(command.query)
+            "focus_search" -> {
+                val pkg = if (command.target.equals("chrome", true)) "com.android.chrome" else "com.google.android.youtube"
+                val focused = SagarAccessibilityService.focusSearchInActiveApp(pkg)
+                if (focused && command.query.isNotBlank()) SagarAccessibilityService.fillSearchInActiveApp(pkg, command.query)
+                if (focused) "Search field focused${if (command.query.isNotBlank()) " and query entered" else ""}." else "Open ${if (pkg == "com.android.chrome") "Chrome" else "YouTube"} and enable Sagar-AI Accessibility to use its search field."
+            }
+            "scroll_screen" -> if (SagarAccessibilityService.scrollActiveApp(command.query)) "Scrolled ${command.query}." else "Could not scroll the current app. Enable Accessibility or open a scrollable screen."
+            "click_middle_result" -> {
+                val pkg = if (command.target.equals("chrome", true)) "com.android.chrome" else "com.google.android.youtube"
+                if (SagarAccessibilityService.clickMiddleActiveResult(pkg)) "Tapped the middle visible result." else "Could not find a middle result in the requested app."
+            }
+            "play_pause" -> if (SagarAccessibilityService.playPauseActiveMedia()) "Media play/pause control tapped." else "No accessible play/pause control was found."
+            "expand_quick_settings" -> if (SagarAccessibilityService.expandQuickSettingsPanel()) "Quick Settings expanded." else "Enable Sagar-AI Accessibility to expand Quick Settings."
+            "expand_notifications" -> if (SagarAccessibilityService.expandNotificationPanel()) "Notification shade expanded." else "Enable Sagar-AI Accessibility to expand notifications."
+            "wifi_toggle" -> {
+                val action = if (android.os.Build.VERSION.SDK_INT >= 29) "android.settings.panel.action.INTERNET_CONNECTIVITY" else Settings.ACTION_WIFI_SETTINGS
+                context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                "Android restricts direct Wi-Fi toggling for ordinary apps; opened the Internet/Wi-Fi panel so you can switch it."
+            }
+            "hotspot_settings" -> {
+                val intent = Intent(Settings.ACTION_TETHER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try { context.startActivity(intent); "Hotspot settings opened." }
+                catch (_: Exception) { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); "Hotspot panel unavailable; opened Android Settings instead." }
+            }
 
             "call_number" -> {
                 val number = command.number.filter { it.isDigit() || it in "+*#,;()-" }
