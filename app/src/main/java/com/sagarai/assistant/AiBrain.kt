@@ -33,14 +33,16 @@ data class AssistantCommand(
 
 class AiBrain {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .writeTimeout(4, TimeUnit.SECONDS)
         .build()
 
     suspend fun ask(provider: AiProvider, apiKey: String, transcript: String): AssistantCommand =
         withContext(Dispatchers.IO) {
             require(transcript.isNotBlank()) { "I did not receive a voice transcript." }
+            val localCommand = matchLocalIntent(transcript)
+            if (localCommand != null) return@withContext localCommand
             when (provider) {
                 AiProvider.OPENAI -> {
                     require(apiKey.isNotBlank()) { "API key is missing. Open Settings to add it." }
@@ -93,15 +95,11 @@ class AiBrain {
      */
     private fun askGemini(apiKey: String, transcript: String): AssistantCommand {
         val models = listOf(GEMINI_MODEL) + GEMINI_FALLBACK_MODELS
-        for ((modelIndex, model) in models.withIndex()) {
-            val attempts = if (modelIndex == 0) PRIMARY_RETRY_DELAYS_MS.size + 1 else 1
-            for (attempt in 0 until attempts) {
-                try { return askGeminiModel(apiKey, transcript, model) }
-                catch (error: Exception) {
-                    if (error is kotlinx.coroutines.CancellationException) throw error
-                    val retryAllowed = modelIndex == 0 && attempt < attempts - 1 && isTransientGeminiFailure(error)
-                    if (retryAllowed) Thread.sleep(PRIMARY_RETRY_DELAYS_MS[attempt]) else break
-                }
+        for (model in models) {
+            try { return askGeminiModel(apiKey, transcript, model) }
+            catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                // One bounded attempt per model; no fixed sleep/retry delay.
             }
         }
         return localRuleBasedFallback(transcript)
@@ -129,19 +127,25 @@ class AiBrain {
             .any { message.contains(it) }
     }
 
-    private fun localRuleBasedFallback(transcript: String): AssistantCommand {
+    private fun localRuleBasedFallback(transcript: String): AssistantCommand =
+        matchLocalIntent(transcript) ?: AssistantCommand(
+            "Gemini unavailable. Local mode could not safely understand that request.", "none"
+        )
+
+    /** Deterministic intents run locally before any provider/network request. */
+    private fun matchLocalIntent(transcript: String): AssistantCommand? {
         val normalized = transcript.trim().lowercase(Locale.ROOT)
         val number = Regex("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{7,}\\d)(?!\\d)").find(transcript)?.value.orEmpty()
         val asksCall = listOf("call", "phone", "dial", "कॉल", "फोन लग", "फोन करो", "मिला दो").any { normalized.contains(it) }
         return when {
             asksCall && number.isNotBlank() -> AssistantCommand("Local mode: call command taiyar hai.", "call_number", number = number)
             listOf("youtube", "यूट्यूब").any { normalized.contains(it) } &&
-                listOf("play", "चलाओ", "बजाओ", "गाना चला").any { normalized.contains(it) } -> {
+                listOf("play", "चलाओ", "बजाओ", "गाना चला", "song play").any { normalized.contains(it) } -> {
                 val query = transcript.replace(
-                    Regex("(?i)\\byoutube\\b|\\bopen\\b|\\bkarke\\b|\\bplay\\b|\\bkaro\\b|यूट्यूब|खोलकर|खोलो|चलाओ|बजाओ|करो"),
+                    Regex("(?i)\\byoutube\\b|\\bon\\b|\\bopen\\b|\\bkarke\\b|\\bplay\\b|\\bkaro\\b|\\bpar\\b|\\bpe\\b|यूट्यूब|पर|पे|खोलकर|खोलो|चलाओ|बजाओ|करो"),
                     " "
                 ).replace(Regex("\\s+"), " ").trim()
-                AssistantCommand("Local mode: YouTube video play command taiyar hai.", "play_youtube_video", query = query)
+                AssistantCommand("YouTube par $query chala raha hoon.", "play_youtube_video", query = query)
             }
             listOf("youtube", "यूट्यूब").any { normalized.contains(it) } -> {
                 val query = Regex("(?i)(?:youtube|यूट्यूब)(?:\\s+(?:par|pe|में|me|search|सर्च))?\\s+(.+)$").find(transcript)?.groupValues?.getOrNull(1)?.trim().orEmpty()
@@ -149,17 +153,32 @@ class AiBrain {
             }
             listOf("volume", "आवाज़", "आवाज", "वॉल्यूम").any { normalized.contains(it) } -> {
                 val n = Regex("\\b(\\d{1,3})\\b").find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                if (n == null) AssistantCommand("Volume percentage boliye.", "none") else AssistantCommand("Local volume command.", "set_volume", value = n.coerceIn(0,100))
+                when {
+                    normalized.contains("up") || normalized.contains("बढ़ा") || normalized.contains("बढ़ा") ->
+                        AssistantCommand("Volume badha raha hoon.", "adjust_volume", query = "up")
+                    normalized.contains("down") || normalized.contains("कम") || normalized.contains("घटा") ->
+                        AssistantCommand("Volume kam kar raha hoon.", "adjust_volume", query = "down")
+                    n != null -> AssistantCommand("Volume $n percent kar raha hoon.", "set_volume", value = n.coerceIn(0,100))
+                    else -> AssistantCommand("Volume percentage boliye.", "none")
+                }
             }
             listOf("brightness", "screen light", "ब्राइटनेस").any { normalized.contains(it) } -> {
                 val n = Regex("\\b(\\d{1,3})\\b").find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 if (n == null) AssistantCommand("Brightness percentage boliye.", "none") else AssistantCommand("Local brightness command.", "set_brightness", value = n.coerceIn(1,100))
             }
-            listOf("torch", "flashlight", "flash light", "टॉर्च", "फ्लैशलाइट").any { normalized.contains(it) } -> AssistantCommand("Local torch command.", "toggle_torch")
+            listOf("torch", "flashlight", "flash light", "टॉर्च", "फ्लैशलाइट").any { normalized.contains(it) } -> {
+                val turnOn = listOf(" on", "turn on", "चालू", "जला").any { normalized.contains(it) }
+                val turnOff = listOf(" off", "turn off", "बंद", "बुझा").any { normalized.contains(it) }
+                when {
+                    turnOn -> AssistantCommand("Torch on kar raha hoon.", "set_torch", value = 1)
+                    turnOff -> AssistantCommand("Torch off kar raha hoon.", "set_torch", value = 0)
+                    else -> AssistantCommand("Torch toggle kar raha hoon.", "toggle_torch")
+                }
+            }
             listOf("wifi settings", "wi-fi settings", "वाईफाई सेटिंग").any { normalized.contains(it) } -> AssistantCommand("Opening Wi-Fi settings.", "open_settings", target = "wifi")
             listOf("accessibility settings", "accessibility", "एक्सेसिबिलिटी").any { normalized.contains(it) } -> AssistantCommand("Opening Accessibility settings.", "open_settings", target = "accessibility")
             listOf("settings", "सेटिंग्स").any { normalized.contains(it) } -> AssistantCommand("Opening Android Settings.", "open_settings")
-            else -> AssistantCommand("Gemini unavailable. Local mode could not safely understand that request.", "none")
+            else -> null
         }
     }
     private fun extractGeminiOutputText(response: JSONObject): String {
@@ -271,18 +290,16 @@ class AiBrain {
     )
 
     private fun systemPrompt() = """
-        You are Sagar-AI, a helpful Android voice assistant. Understand Hindi and English.
-        Return only the required JSON object. Never invent a phone number: for call_number,
-        copy a number explicitly spoken by the user into number; otherwise use action none
-        and ask the user for the number. For open_youtube, put the requested search phrase
-        in query; if no phrase was requested leave query empty. Use play_youtube_video
-        when the user explicitly asks to play a song/video on YouTube; put only the content
-        phrase in query (for example, Hindi song). Use set_volume and
-        set_brightness with integer value 0..100 only when explicitly requested.
-        For open_settings choose target general, wifi, or accessibility.
-        Use toggle_torch only when explicitly requested. Supported actions:
-        open_youtube, play_youtube_video, call_number, set_volume, set_brightness, toggle_torch, open_settings, none.
-        Never claim an action succeeded. Keep reply concise and suitable for speech.
+        You are Sagar-AI, a fast Android voice assistant. Understand Hindi and English.
+        Return only the required JSON object and one short spoken sentence for reply.
+        Never invent a phone number; copy only a number explicitly spoken by the user.
+        For YouTube playback put only the requested song/video phrase in query.
+        Use set_volume or adjust_volume for explicit volume requests; set_torch for explicit
+        torch on/off; toggle_torch only for an unspecified toggle. For settings choose
+        general, wifi, or accessibility. Supported actions:
+        open_youtube, play_youtube_video, call_number, set_volume, adjust_volume,
+        set_brightness, set_torch, toggle_torch, open_settings, none.
+        Never claim an action succeeded.
     """.trimIndent()
 
     private fun actionNames() = JSONArray(ALLOWED_ACTIONS.toList())
@@ -291,13 +308,12 @@ class AiBrain {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val GEMINI_MODEL = "gemini-3.8-flash"
         private val GEMINI_FALLBACK_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
-        private val PRIMARY_RETRY_DELAYS_MS = longArrayOf(450L, 900L)
         private const val GEMINI_INTERACTIONS_URL =
             "https://generativelanguage.googleapis.com/v1beta/interactions"
 
         val ALLOWED_ACTIONS = setOf(
             "open_youtube", "play_youtube_video", "call_number", "set_volume", "set_brightness",
-            "toggle_torch", "open_settings", "none"
+            "adjust_volume", "set_torch", "toggle_torch", "open_settings", "none"
         )
         val ALLOWED_SETTINGS_TARGETS = setOf("general", "wifi", "accessibility")
     }
