@@ -256,6 +256,7 @@ class AiBrain {
                 ).replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
                 AssistantCommand("Android safe close fallback ke saath $app handle kar raha hoon.", "close_app", query = app)
             }
+            listOf("middle result", "second result", "beech wala result").any { normalized.contains(it) } -> AssistantCommand("Trying the middle visible result.", "click_middle_result", target = if (normalized.contains("chrome")) "chrome" else "youtube")
             listOf("youtube", "यूट्यूब").any { normalized.contains(it) } &&
                 listOf("play", "चलाओ", "बजाओ", "गाना चला", "song play").any { normalized.contains(it) } -> {
                 val query = transcript.replace(
