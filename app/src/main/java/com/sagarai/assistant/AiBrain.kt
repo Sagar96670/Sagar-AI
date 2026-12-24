@@ -225,19 +225,28 @@ class AiBrain {
     private fun matchLocalIntent(transcript: String): AssistantCommand? {
         val normalized = transcript.trim().lowercase(Locale.ROOT)
         val number = Regex("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{7,}\\d)(?!\\d)").find(transcript)?.value.orEmpty()
-        val youtubePlay = Regex("(?i)^\\s*(?:please\\s+)?play\\s+(.+?)\\s+(?:on\\s+)?youtube\\s*$").find(transcript)
-        val hindiYoutubePlay = Regex("(?i)^\\s*(?:youtube|यूट्यूब)\\s+(?:par|pe|पर)\\s+(.+?)\\s+(?:chalao|chala do|bajao|चलाओ|बजाओ)\\s*$").find(transcript)
+        val hasCallNegation = Regex(
+            "(?i)\\b(?:mat|nahi|nahin|don't|dont|do not|never)\\b.{0,55}\\b(?:call|phone|dial|lagao|lagana)\\b|" +
+                "\\b(?:call|phone|dial|lagao|lagana)\\b.{0,45}\\b(?:mat|nahi|nahin|don't|dont|do not|never)\\b"
+        ).containsMatchIn(transcript)
+        val explicitPositiveCall = Regex(
+            "(?i)^\\s*(?:please\\s+)?(?:call|phone|dial)\\s+(?:\\+?\\d|[\\p{L}])|" +
+                "\\b[\\p{L}][\\p{L}\\s'-]{0,35}\\s+ko\\s+(?:call|phone)\\s+(?:karo|kar do|lagao)\\b|" +
+                "\\b(?:call|phone|dial)\\s+(?:karo|kar do|lagao)\\s+[\\p{L}\\d]"
+        ).containsMatchIn(transcript)
+        val youtubeMention = Regex("(?i)\\b(?:youtube|यूट्यूब)\\b").containsMatchIn(transcript)
+        val videoPlayMention = Regex("(?i)\\b(?:play|चलाओ|बजाओ|chalao|chala do|bajao)\\b").containsMatchIn(transcript) &&
+            Regex("(?i)\\b(?:video|song|music|youtube|गाना|वीडियो|यूट्यूब)\\b|\\b(?:ko|par|pe)\\b").containsMatchIn(transcript)
         val openIntent = Regex("(?i)^\\s*(?:please\\s+)?(?:open|launch|start)\\b").containsMatchIn(transcript) ||
             Regex("(?i)\\b(?:kholo|khol do|kholna)\\s*$|(?:खोलो|खोल दो|खोलना)\\s*$").containsMatchIn(transcript)
-        val asksCall = Regex("(?i)\\b(call|phone|dial)\\b|कॉल|फोन\\s*(?:लगाओ|लगाना|करो)|मिला\\s*दो").containsMatchIn(transcript)
         val youtubeSearch = Regex("(?i)(?:search youtube for|youtube search for)\\s+(.+)$").find(transcript)
         return when {
-            youtubePlay != null || hindiYoutubePlay != null -> {
-                val query = (youtubePlay?.groupValues?.getOrNull(1) ?: hindiYoutubePlay?.groupValues?.getOrNull(1)).orEmpty().trim()
-                if (query.isBlank()) AssistantCommand("YouTube par kya play karna hai?", "none")
-                else AssistantCommand("YouTube par $query chala raha hoon.", "play_youtube_video", query = query)
+            youtubeMention && videoPlayMention -> {
+                val query = cleanYouTubeQuery(transcript)
+                if (query.isBlank()) AssistantCommand("Kaunsi video ya song play karna hai? Naam bata do.", "none")
+                else AssistantCommand("YouTube par $query play kar raha hoon.", "play_youtube_video", query = query)
             }
-            openIntent -> {
+            openIntent && !hasCallNegation -> {
                 val app = transcript
                     .replace(Regex("(?i)^\\s*(?:please\\s+)?(?:open|launch|start)\\s*"), "")
                     .replace(Regex("(?i)\\s+(?:please\\s+)?(?:kholo|khol do|kholna)\\s*$"), "")
@@ -246,12 +255,20 @@ class AiBrain {
                 if (app.isBlank()) AssistantCommand("Kaunsa app open karna hai?", "none")
                 else AssistantCommand("Opening $app.", "open_app", query = app)
             }
-            asksCall && number.isNotBlank() -> AssistantCommand("Call request received. I will verify the number before dialing.", "call_number", number = number)
-            asksCall -> {
-                val contact = cleanContactName(transcript)
-                if (contact.isBlank()) AssistantCommand("Kise call karna hai? Contact ka naam ya phone number boliye.", "none")
-                else AssistantCommand("Contact number verify kar raha hoon.", "call_number", query = contact)
+            youtubeSearch != null -> {
+                val query = cleanYouTubeQuery(youtubeSearch.groupValues[1])
+                if (query.isBlank()) AssistantCommand("YouTube par kya search karna hai?", "none")
+                else AssistantCommand("YouTube par $query search kar raha hoon.", "focus_search", query = query, target = "youtube")
             }
+            hasCallNegation -> null
+            explicitPositiveCall && number.isNotBlank() ->
+                AssistantCommand("Call request samajh gaya. Dial karne se pehle number confirm karunga.", "call_number", number = number)
+            explicitPositiveCall -> {
+                val contact = cleanContactName(transcript)
+                if (contact.isBlank()) AssistantCommand("Kise call karna hai? Contact ka naam clearly bata do.", "none")
+                else AssistantCommand("$contact ko call karne ki request mili hai. Pehle contact verify karunga.", "call_number", query = contact)
+            }
+            Regex("(?i)\\b(?:call|phone|dial)\\b|कॉल|फोन").containsMatchIn(transcript) -> null
             (listOf("close", "exit", "band", "बंद करो", "बंद कर").any { normalized.startsWith(it) } ||
                 listOf(" band karo", " बंद करो", " बंद कर दो").any { normalized.endsWith(it) }) -> {
                 val app = transcript.replace(
@@ -260,21 +277,19 @@ class AiBrain {
                 ).replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
                 AssistantCommand("Android safe close fallback ke saath $app handle kar raha hoon.", "close_app", query = app)
             }
-            youtubeSearch != null -> AssistantCommand("Searching YouTube for " + youtubeSearch.groupValues[1] + ".", "focus_search", query = youtubeSearch.groupValues[1].trim(), target = "youtube")
+            youtubeSearch != null -> AssistantCommand("Searching YouTube.", "focus_search", query = cleanYouTubeQuery(youtubeSearch.groupValues[1]), target = "youtube")
             listOf("youtube search box", "focus youtube search").any { normalized.contains(it) } -> AssistantCommand("Focusing YouTube search.", "focus_search", target = "youtube")
             listOf("pause youtube", "play pause", "resume video", "वीडियो रोक", "वीडियो चलाओ").any { normalized.contains(it) } -> AssistantCommand("Tapping media play/pause.", "play_pause")
             listOf("middle result", "second result", "beech wala result").any { normalized.contains(it) } -> AssistantCommand("Trying the middle visible result.", "click_middle_result", target = if (normalized.contains("chrome")) "chrome" else "youtube")
-            listOf("youtube", "यूट्यूब").any { normalized.contains(it) } && listOf("play", "चलाओ", "बजाओ", "गाना चला", "song play").any { normalized.contains(it) } -> {
-                val query = transcript.replace(
-                    Regex("(?i)\\byoutube\\b|\\bon\\b|\\bopen\\b|\\bkarke\\b|\\bplay\\b|\\bkaro\\b|\\bpar\\b|\\bpe\\b|यूट्यूब|पर|पे|खोलकर|खोलो|चलाओ|बजाओ|करो"),
-                    " "
-                ).replace(Regex("\\s+"), " ").trim()
-                if (query.isBlank()) AssistantCommand("YouTube par kya play karna hai?", "none")
-                else AssistantCommand("YouTube par $query chala raha hoon.", "play_youtube_video", query = query)
+            youtubeMention -> {
+                val query = cleanYouTubeQuery(transcript)
+                AssistantCommand(if (query.isBlank()) "YouTube khol raha hoon." else "YouTube par $query search kar raha hoon.",
+                    if (query.isBlank()) "open_youtube" else "open_youtube", query = query)
             }
-            listOf("youtube", "यूट्यूब").any { normalized.contains(it) } -> {
-                val query = Regex("(?i)(?:youtube|यूट्यूब)(?:\\s+(?:par|pe|में|me|search|सर्च))?\\s+(.+)$").find(transcript)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                AssistantCommand("Local mode: YouTube command taiyar hai.", "open_youtube", query = query)
+            videoPlayMention -> {
+                val query = cleanYouTubeQuery(transcript)
+                if (query.isBlank()) AssistantCommand("Kaunsi video play karni hai? Naam bata do.", "none")
+                else AssistantCommand("$query play karne ki koshish karta hoon.", "play_youtube_video", query = query)
             }
             listOf("volume", "आवाज़", "आवाज", "वॉल्यूम").any { normalized.contains(it) } -> {
                 val n = Regex("\\b(\\d{1,3})\\b").find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -313,6 +328,16 @@ class AiBrain {
             listOf("settings", "सेटिंग्स").any { normalized.contains(it) } -> AssistantCommand("Opening Android Settings.", "open_settings")
             else -> null
         }
+    }
+
+    private fun cleanYouTubeQuery(raw: String): String {
+        var value = raw
+        value = value.replace(Regex("(?i)\\b(?:youtube|यूट्यूब)\\b"), " ")
+            .replace(Regex("(?i)\\b(?:main|mujhe|zara|ek|please|open|opened|karke|kar ke|play|karo|chala|chalao|chala do|bajao|on|par|pe|ko|the|a)\\b"), " ")
+            .replace(Regex("(?:खोलकर|खोल के|खोलो|चलाओ|चला दो|बजाओ|करो|मुझे|ज़रा|जरा|एक|मैं|में|पर|को)"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+        value = value.replace(Regex("(?i)^(?:video|song|music)\\s*$"), "")
+        return value.trim()
     }
 
     private fun cleanContactName(raw: String): String {
@@ -445,8 +470,8 @@ class AiBrain {
         Never invent a phone number; copy only a number explicitly spoken by the user.
         For a call by contact name, put only the cleaned contact name in query and leave number blank; strip filler words (please, ko, ka, ki, call karo, phone lagao). If no real name or number remains, use action none and ask who to call; never create a call action with an empty/filler-only query;
         for a spoken phone number, put the exact number in number. Never guess either.
-        Resolve explicit OPEN/LAUNCH and YouTube PLAY intents before considering CALL; an open/play request must never be emitted as call_number. For opening or closing an installed app use open_app or close_app and put its app name in query.
-        For YouTube playback put only the requested song/video phrase in query. For Chrome or YouTube search-field actions use focus_search, set target to chrome or youtube, and put the search terms in query. Use scroll_screen with query up/down, click_middle_result with target chrome/youtube, play_pause for media controls, expand_quick_settings or expand_notifications for system panels, wifi_toggle for the Internet panel, and hotspot_settings for tethering settings.
+        Strictly classify intent: CALL is allowed only for an explicit positive request to place a call with a contact or number. A mention of 'call/phone/dial' is not enough. Negations such as nahin, nahi, mat, don't, do not, never, 'call mat lagao', 'call nahi bol raha' cancel CALL and must yield a normal conversation or the other clearly requested action. If the sentence asks to play a video/song, route to YouTube PLAY even if it also contains the word call. Never trigger CALL on an incidental or negated mention. Resolve explicit OPEN/LAUNCH and YouTube PLAY intents before considering CALL; an open/play request must never be emitted as call_number. For opening or closing an installed app use open_app or close_app and put its app name in query.
+        For YouTube playback put only the actual requested song/video title in query; remove filler words such as main, mujhe, zara, ek, open karke, play karo, chala do, and generic command words. Never include the words used only to give the command. For Chrome or YouTube search-field actions use focus_search, set target to chrome or youtube, and put the search terms in query. Use scroll_screen with query up/down, click_middle_result with target chrome/youtube, play_pause for media controls, expand_quick_settings or expand_notifications for system panels, wifi_toggle for the Internet panel, and hotspot_settings for tethering settings.
         Use set_volume or adjust_volume for explicit volume requests; set_torch for explicit
         torch on/off; toggle_torch only for an unspecified toggle. For settings choose
         general, wifi, or accessibility. Supported actions:
