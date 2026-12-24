@@ -1038,8 +1038,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun stopStoryPlayback() {
         sessionHandler.removeCallbacks(storyStopListenRunnable)
+        finalSpeechUtteranceId = ""
         textToSpeech?.stop()
         isTtsSpeaking = false
+        abandonRecognitionAudioFocus()
         storyBusy = false
         storyText = ""
         storyStatus = "Story stopped."
@@ -1728,6 +1730,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         recognitionStarting = false
         abandonRecognitionAudioFocus()
         isTtsSpeaking = true
+        finalSpeechUtteranceId = ""
         try {
             engine.setAudioAttributes(
                 AudioAttributes.Builder()
@@ -1828,6 +1831,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     runOnUiThread {
                         if (utteranceId == finalSpeechUtteranceId) {
                             isTtsSpeaking = false
+                            abandonRecognitionAudioFocus()
                             if (storyText.isNotBlank()) storyStatus = "TTS playback failed · story text is visible; retry voice."
                             if (activeSession) scheduleFollowUpListen(500L)
                         }
