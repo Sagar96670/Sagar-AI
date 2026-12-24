@@ -104,7 +104,10 @@ class SagarAccessibilityService : AccessibilityService() {
         if (root.packageName?.toString() != "com.google.android.youtube") return false
         val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
         collectVideoCandidates(root, candidates)
-        val chosen = candidates.maxByOrNull { it.first }?.second ?: return false
+        val chosen = candidates.minWithOrNull(
+            compareBy<Pair<Int, AccessibilityNodeInfo>> { it.second.boundsInScreen.top }
+                .thenByDescending { it.first }
+        )?.second ?: return false
         candidates.filter { it.second !== chosen }.forEach { it.second.recycle() }
         return clickNodeOrParent(chosen)
     }
