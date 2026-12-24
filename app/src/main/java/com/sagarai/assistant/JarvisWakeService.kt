@@ -209,7 +209,7 @@ class JarvisWakeService : Service() {
             waitingForCommand = false
             awaitingCommand = true
             scheduleListening(300L)
-        }, 1100L)
+        }, 2200L)
     }
 
     private fun onCommandCaptured(command: String) {
