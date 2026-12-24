@@ -256,6 +256,9 @@ class AiBrain {
                 ).replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
                 AssistantCommand("Android safe close fallback ke saath $app handle kar raha hoon.", "close_app", query = app)
             }
+            Regex("(?i)(?:search youtube for|youtube search for)\\s+(.+)$").find(transcript)?.groupValues?.getOrNull(1)?.let { query ->
+                AssistantCommand("Searching YouTube for $query.", "focus_search", query = query.trim(), target = "youtube")
+            } != null -> Regex("(?i)(?:search youtube for|youtube search for)\\s+(.+)$").find(transcript)!!.groupValues[1].let { AssistantCommand("Searching YouTube for $it.", "focus_search", query = it.trim(), target = "youtube") }
             listOf("youtube search box", "focus youtube search").any { normalized.contains(it) } -> AssistantCommand("Focusing YouTube search.", "focus_search", target = "youtube")
             listOf("pause youtube", "play pause", "resume video", "वीडियो रोक", "वीडियो चलाओ").any { normalized.contains(it) } -> AssistantCommand("Tapping media play/pause.", "play_pause")
             listOf("middle result", "second result", "beech wala result").any { normalized.contains(it) } -> AssistantCommand("Trying the middle visible result.", "click_middle_result", target = if (normalized.contains("chrome")) "chrome" else "youtube")
@@ -302,7 +305,7 @@ class AiBrain {
             listOf("hotspot", "mobile hotspot").any { normalized.contains(it) } -> AssistantCommand("Opening hotspot settings.", "hotspot_settings")
             listOf("wifi on", "wifi off", "wi-fi on", "wi-fi off", "toggle wifi").any { normalized.contains(it) } -> AssistantCommand("Opening Internet controls.", "wifi_toggle")
             listOf("search chrome", "chrome search", "browser search").any { normalized.contains(it) } -> {
-                val query = Regex("(?i)(?:search chrome|chrome search|browser search)\\s*(.*)$").find(transcript)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val query = Regex("(?i)(?:search chrome|chrome search|browser search)(?:\\s+for)?\\s*(.*)$").find(transcript)?.groupValues?.getOrNull(1)?.trim().orEmpty()
                 AssistantCommand("Focusing Chrome search.", "focus_search", query = query, target = "chrome")
             }
             listOf("youtube search box", "focus youtube search").any { normalized.contains(it) } -> AssistantCommand("Focusing YouTube search.", "focus_search", target = "youtube")
@@ -428,7 +431,7 @@ class AiBrain {
         For a call by contact name, put the spoken contact name in query and leave number blank;
         for a spoken phone number, put the exact number in number. Never guess either.
         For opening or closing an installed app use open_app or close_app and put its app name in query.
-        For YouTube playback put only the requested song/video phrase in query.
+        For YouTube playback put only the requested song/video phrase in query. For Chrome or YouTube search-field actions use focus_search, set target to chrome or youtube, and put the search terms in query. Use scroll_screen with query up/down, click_middle_result with target chrome/youtube, play_pause for media controls, expand_quick_settings or expand_notifications for system panels, wifi_toggle for the Internet panel, and hotspot_settings for tethering settings.
         Use set_volume or adjust_volume for explicit volume requests; set_torch for explicit
         torch on/off; toggle_torch only for an unspecified toggle. For settings choose
         general, wifi, or accessibility. Supported actions:
