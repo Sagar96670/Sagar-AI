@@ -163,7 +163,8 @@ class SagarAccessibilityService : AccessibilityService() {
                 val text = listOfNotNull(parent.text?.toString(), parent.contentDescription?.toString())
                     .joinToString(" ").lowercase()
                 val blocked = listOf("sponsored", "advertisement", "install", "reels", "shorts", "watch now", "watch later")
-                    .any { text.contains(it) } || Regex("(^|[^a-z])ad([^a-z]|$)").containsMatchIn(text)
+                    .any { text.contains(it) } || text.trim() == "watch" ||
+                    Regex("(^|[^a-z])ad([^a-z]|$)").containsMatchIn(text)
                 if (blocked) return true
                 val next = parent.parent
                 parent.recycle()
