@@ -105,7 +105,9 @@ class SagarAccessibilityService : AccessibilityService() {
         val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
         collectVideoCandidates(root, candidates)
         val chosen = candidates.minWithOrNull(
-            compareBy<Pair<Int, AccessibilityNodeInfo>> { it.second.boundsInScreen.top }
+            compareBy<Pair<Int, AccessibilityNodeInfo>> { candidate ->
+                android.graphics.Rect().also { candidate.second.getBoundsInScreen(it) }.top
+            }
                 .thenByDescending { it.first }
         )?.second ?: return false
         candidates.filter { it.second !== chosen }.forEach { it.second.recycle() }
