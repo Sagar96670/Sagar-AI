@@ -256,6 +256,8 @@ class AiBrain {
                 ).replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
                 AssistantCommand("Android safe close fallback ke saath $app handle kar raha hoon.", "close_app", query = app)
             }
+            listOf("youtube search box", "focus youtube search").any { normalized.contains(it) } -> AssistantCommand("Focusing YouTube search.", "focus_search", target = "youtube")
+            listOf("pause youtube", "play pause", "resume video", "वीडियो रोक", "वीडियो चलाओ").any { normalized.contains(it) } -> AssistantCommand("Tapping media play/pause.", "play_pause")
             listOf("middle result", "second result", "beech wala result").any { normalized.contains(it) } -> AssistantCommand("Trying the middle visible result.", "click_middle_result", target = if (normalized.contains("chrome")) "chrome" else "youtube")
             listOf("youtube", "यूट्यूब").any { normalized.contains(it) } &&
                 listOf("play", "चलाओ", "बजाओ", "गाना चला", "song play").any { normalized.contains(it) } -> {
@@ -295,7 +297,6 @@ class AiBrain {
             }
             listOf("scroll down", "neeche scroll", "नीचे स्क्रॉल").any { normalized.contains(it) } -> AssistantCommand("Scrolling down.", "scroll_screen", query = "down")
             listOf("scroll up", "upar scroll", "ऊपर स्क्रॉल").any { normalized.contains(it) } -> AssistantCommand("Scrolling up.", "scroll_screen", query = "up")
-            listOf("pause youtube", "play pause", "resume video", "वीडियो रोक", "वीडियो चलाओ").any { normalized.contains(it) } -> AssistantCommand("Tapping media play/pause.", "play_pause")
             listOf("quick settings", "notification panel", "quick panel").any { normalized.contains(it) } -> AssistantCommand("Opening Quick Settings.", "expand_quick_settings")
             listOf("notification shade", "notifications kholo", "notification bar").any { normalized.contains(it) } -> AssistantCommand("Opening notifications.", "expand_notifications")
             listOf("hotspot", "mobile hotspot").any { normalized.contains(it) } -> AssistantCommand("Opening hotspot settings.", "hotspot_settings")
