@@ -158,7 +158,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (granted) startJarvisWakeService() else {
             alwaysListen = false
             localState.edit().putBoolean("always_listen", false).apply()
-            statusText = "Notification permission is required for the persistent Jarvis notification."
+            statusText = "Notification permission is required for the persistent wake-listener notification."
         }
     }
 
