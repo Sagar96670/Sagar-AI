@@ -135,6 +135,14 @@ class AiBrain {
         val asksCall = listOf("call", "phone", "dial", "कॉल", "फोन लग", "फोन करो", "मिला दो").any { normalized.contains(it) }
         return when {
             asksCall && number.isNotBlank() -> AssistantCommand("Local mode: call command taiyar hai.", "call_number", number = number)
+            listOf("youtube", "यूट्यूब").any { normalized.contains(it) } &&
+                listOf("play", "चलाओ", "बजाओ", "गाना चला").any { normalized.contains(it) } -> {
+                val query = transcript.replace(
+                    Regex("(?i)\\byoutube\\b|\\bopen\\b|\\bkarke\\b|\\bplay\\b|\\bkaro\\b|यूट्यूब|खोलकर|खोलो|चलाओ|बजाओ|करो"),
+                    " "
+                ).replace(Regex("\\s+"), " ").trim()
+                AssistantCommand("Local mode: YouTube video play command taiyar hai.", "play_youtube_video", query = query)
+            }
             listOf("youtube", "यूट्यूब").any { normalized.contains(it) } -> {
                 val query = Regex("(?i)(?:youtube|यूट्यूब)(?:\\s+(?:par|pe|में|me|search|सर्च))?\\s+(.+)$").find(transcript)?.groupValues?.getOrNull(1)?.trim().orEmpty()
                 AssistantCommand("Local mode: YouTube command taiyar hai.", "open_youtube", query = query)
@@ -271,7 +279,7 @@ class AiBrain {
         set_brightness with integer value 0..100 only when explicitly requested.
         For open_settings choose target general, wifi, or accessibility.
         Use toggle_torch only when explicitly requested. Supported actions:
-        open_youtube, call_number, set_volume, set_brightness, toggle_torch, open_settings, none.
+        open_youtube, play_youtube_video, call_number, set_volume, set_brightness, toggle_torch, open_settings, none.
         Never claim an action succeeded. Keep reply concise and suitable for speech.
     """.trimIndent()
 
@@ -286,7 +294,7 @@ class AiBrain {
             "https://generativelanguage.googleapis.com/v1beta/interactions"
 
         val ALLOWED_ACTIONS = setOf(
-            "open_youtube", "call_number", "set_volume", "set_brightness",
+            "open_youtube", "play_youtube_video", "call_number", "set_volume", "set_brightness",
             "toggle_torch", "open_settings", "none"
         )
         val ALLOWED_SETTINGS_TARGETS = setOf("general", "wifi", "accessibility")
