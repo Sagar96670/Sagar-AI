@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var pendingCallCommand: AssistantCommand? = null
     private var pendingCallNumber by mutableStateOf("")
     private var pendingCallName by mutableStateOf("")
+    private var pendingCallClarification by mutableStateOf(false)
     private val localState by lazy { getSharedPreferences("sagar_ai_local_state", MODE_PRIVATE) }
     private var busyMode by mutableStateOf(false)
     private var missedSummary by mutableStateOf("No missed-call summary recorded yet.")
@@ -791,14 +792,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun processTranscript(transcript: String) {
         if (handlePendingCallConfirmation(transcript)) return
-        val apiKey = secureKeyStore.readApiKey(selectedProvider)
-        if (apiKey.isNullOrBlank() && selectedProvider != "Gemini") {
-            statusText = "Add your $selectedProvider API key in Settings first."
-            speak("Please add your API key in settings first.")
-            resumeJarvisWakeServiceAfterCommand()
+        if (pendingCallClarification) {
+            pendingCallClarification = false
+            executeAndroidAction(AssistantCommand("Checking the clarified contact.", "call_number", query = transcript.trim()))
             return
         }
-
+        val apiKey = secureKeyStore.readApiKey(selectedProvider)
         val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
         lifecycleScope.launch {
             statusText = "Thinking with $selectedProvider…"
@@ -821,8 +820,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun executeAndroidAction(command: AssistantCommand) {
         if (command.action == "call_number") {
             pendingCallCommand = command
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-                statusText = "Contacts permission needed to verify the caller name."
+            val possibleNumber = Regex("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{5,}\\d)(?!\\d)")
+                .find(command.number.ifBlank { command.query })?.value
+            if (possibleNumber == null &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                statusText = "Contacts permission needed to look up this contact."
                 contactsPermission.launch(Manifest.permission.READ_CONTACTS)
             } else {
                 requestCallPhonePermission(command)
@@ -906,11 +909,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             when {
                 unique.isEmpty() -> {
                     pendingCallCommand = null
-                    statusText = "Contact $contactName nahi mila. Please full phone number boliye ya contact ka exact naam batayein."
+                    pendingCallClarification = true
+                    statusText = "Contact $contactName nahi mila. Please exact full name ya poora phone number dobara boliye. No call was placed."
                     speak(statusText)
                 }
                 unique.size > 1 -> {
                     pendingCallCommand = null
+                    pendingCallClarification = true
                     val choices = unique.take(3).joinToString(", ") { it.first }
                     statusText = "Multiple contacts match $contactName: $choices. Please say the exact full name or number. No call was placed."
                     speak(statusText)
