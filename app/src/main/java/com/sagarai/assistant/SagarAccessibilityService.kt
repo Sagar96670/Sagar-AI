@@ -160,7 +160,7 @@ class SagarAccessibilityService : AccessibilityService() {
             val child = node.getChild(index) ?: continue
             val label = listOfNotNull(child.text?.toString(), child.contentDescription?.toString())
                 .joinToString(" ").lowercase()
-            val blocked = listOf("sponsored", "advertisement", "install", "reels", "shorts", "watch now", "watch later")
+            val blocked = listOf("sponsored", "advertisement", "install", "reels", "shorts", "watch now")
                 .any { label.contains(it) } || label.trim() == "watch" ||
                 Regex("(^|[^a-z])ad([^a-z]|$)").containsMatchIn(label)
             val nestedBlocked = !blocked && hasBlockedVideoDescendant(child)
@@ -177,7 +177,7 @@ class SagarAccessibilityService : AccessibilityService() {
             while (parent != null && depth++ < 7) {
                 val text = listOfNotNull(parent.text?.toString(), parent.contentDescription?.toString())
                     .joinToString(" ").lowercase()
-                val blocked = listOf("sponsored", "advertisement", "install", "reels", "shorts", "watch now", "watch later")
+                val blocked = listOf("sponsored", "advertisement", "install", "reels", "shorts", "watch now")
                     .any { text.contains(it) } || text.trim() == "watch" ||
                     Regex("(^|[^a-z])ad([^a-z]|$)").containsMatchIn(text)
                 if (blocked) return true
