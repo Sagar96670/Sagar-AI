@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.CallLog
 import android.hardware.camera2.CameraManager
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -49,6 +50,8 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
+import java.text.DateFormat
+import java.util.Date
 import android.provider.Settings
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
@@ -73,6 +76,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var missedSummary by mutableStateOf("No missed-call summary recorded yet.")
     private var missedSummaryInput by mutableStateOf("")
     private var accessibilityEnabled by mutableStateOf(false)
+    private var missedCallDetails by mutableStateOf("")
+    private var zomatoQuery by mutableStateOf("")
+    private var socialCaption by mutableStateOf("")
+    private var workflowMessage by mutableStateOf("")
+    private var isGeneratingCaption by mutableStateOf(false)
+    private var isSummarizingCall by mutableStateOf(false)
 
     private val audioPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -97,6 +106,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         pendingCallCommand = null
         if (granted && command != null) executeAndroidAction(command)
         else if (!granted) statusText = "Phone permission denied; call was not placed."
+    }
+
+    private val callLogPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) loadLastMissedCall()
+        else {
+            workflowMessage = "Call-log permission denied. You can still add a manual summary note."
+            statusText = workflowMessage
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
