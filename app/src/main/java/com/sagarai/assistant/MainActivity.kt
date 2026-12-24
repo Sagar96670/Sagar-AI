@@ -134,6 +134,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var ttsHindi by mutableStateOf(true)
     private var chatQuestion by mutableStateOf("")
     private var chatHistory by mutableStateOf(listOf<Pair<String, String>>())
+    private var voiceConversationHistory by mutableStateOf(listOf<Pair<String, String>>())
     private var chatStatus by mutableStateOf("")
     private var isChatBusy by mutableStateOf(false)
     private var photoEditPrompt by mutableStateOf("")
@@ -233,6 +234,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         voicePitch = localState.getFloat("tts_voice_pitch", 0.98f).coerceIn(0.90f, 1.10f)
         voiceGender = localState.getString("tts_voice_gender", "female") ?: "female"
         chatHistory = loadChatHistory()
+        voiceConversationHistory = loadConversationHistory("voice_conversation_history")
         ttsHindi = localState.getBoolean("tts_hindi_locale", true)
         wakeWord = localState.getString(JarvisWakeService.KEY_WAKE_WORD, "jarvis") ?: "jarvis"
         alwaysListen = localState.getBoolean("always_listen", false)
@@ -1037,6 +1039,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun stopStoryPlayback() {
         sessionHandler.removeCallbacks(storyStopListenRunnable)
         textToSpeech?.stop()
+        isTtsSpeaking = false
         storyBusy = false
         storyText = ""
         storyStatus = "Story stopped."
@@ -1109,7 +1112,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (storyText.isNotBlank()) { statusText = "Story is playing. Say Ruko to stop."; scheduleStoryStopListening(); return }
         if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, main sleeping mode mein ja raha hoon."); return }
         if (isStoryRequest(transcript)) { generateAndTellStory(transcript); return }
-        val startsAnotherIntent = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set|what|who|when|how|weather|news|time|volume|brightness|wifi|hotspot|settings|tell|story)\\b|\\byoutube\\b.*\\b(?:play|search|par)\\b|\\b(?:chalao|bajao|kholo|khol do)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ|मौसम|समय)").containsMatchIn(transcript)
+        val startsAnotherIntent = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set|what|who|when|how|weather|news|time|volume|brightness|wifi|hotspot|settings|tell|story)\\b|\\b(?:play|video|youtube|song|music)\\b|\\byoutube\\b.*\\b(?:play|search|par)\\b|\\b(?:chalao|bajao|kholo|khol do)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ|मौसम|समय|वीडियो|गाना)").containsMatchIn(transcript)
         if (wasCallClarification && !startsAnotherIntent) {
             val cleanName = cleanContactName(transcript)
             if (cleanName.isBlank()) {
@@ -1123,11 +1126,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         lifecycleScope.launch {
             statusText = "Thinking with $selectedProvider…"
             try {
-                val proposed = aiBrain.ask(provider, apiKey.orEmpty(), transcript)
+                val proposed = aiBrain.ask(provider, apiKey.orEmpty(), transcript, voiceConversationHistory.takeLast(8))
                 val command = if (proposed.action == "call_number" && !isExplicitPositiveCallRequest(transcript)) {
                     AssistantCommand("Samajh gaya — aap call nahi karna chahte. Main video play karne wali baat par dhyan deta hoon.", "none")
                 } else proposed
                 jsonLog = command.toJson().toString(2)
+                voiceConversationHistory = (voiceConversationHistory + (transcript to command.reply)).takeLast(20)
+                saveConversationHistory("voice_conversation_history", voiceConversationHistory)
                 speak(command.reply)
                 executeAndroidAction(command)
             } catch (error: Exception) {
@@ -1354,6 +1359,28 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    private fun loadConversationHistory(key: String): List<Pair<String, String>> {
+        return try {
+            val rows = JSONArray(localState.getString(key, "[]"))
+            (0 until rows.length()).mapNotNull { index ->
+                val row = rows.optJSONObject(index) ?: return@mapNotNull null
+                val user = row.optString("user").trim()
+                val assistant = row.optString("assistant").trim()
+                if (user.isBlank() || assistant.isBlank()) null else user to assistant
+            }.takeLast(20)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveConversationHistory(key: String, history: List<Pair<String, String>>) {
+        val rows = JSONArray()
+        history.takeLast(20).forEach { (user, assistant) ->
+            rows.put(JSONObject().put("user", user).put("assistant", assistant))
+        }
+        localState.edit().putString(key, rows.toString()).apply()
     }
 
     private fun saveChatHistory() {
