@@ -872,6 +872,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 speakStory(storyText)
             } catch (_: Exception) {
                 storyText = localShortStory(friendName, recentThemes)
+                localState.edit().putStringSet("recent_story_themes", (recentThemes + storyText.take(90)).takeLast(8).toSet()).apply()
                 storyStatus = "AI unavailable · local story fallback · retry voice below"
                 speakStory(storyText)
             } finally { storyBusy = false }
