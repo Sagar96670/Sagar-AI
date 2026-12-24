@@ -823,6 +823,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         try { startService(Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_SLEEP_SESSION)) } catch (_: Exception) { }
         statusText = "Sleeping — say Hey Jarvis"
     }
+    private fun isStoryRequest(text: String): Boolean = Regex("(?i)\\b(story|kahani)\\b|कहानी|किस्सा").containsMatchIn(text)
+
     private fun generateAndTellStory(request: String) {
         if (storyBusy) return
         storyBusy = true
@@ -868,7 +870,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun processTranscript(transcript: String) {
         markSessionActivity()
         if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, Jarvis sleeping."); return }
-        if (Regex("(?i)\\b(story|kahani)\\b|कहानी").containsMatchIn(transcript)) { generateAndTellStory(transcript); return }
+        if (isStoryRequest(transcript)) { generateAndTellStory(transcript); return }
         if (handlePendingCallConfirmation(transcript)) return
         if (pendingCallClarification) {
             pendingCallClarification = false
@@ -1062,6 +1064,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun sendChatMessage() {
         val question = chatQuestion.trim()
         if (question.isBlank() || isChatBusy) return
+        if (isStoryRequest(question)) {
+            chatHistory = chatHistory + (question to "Story generated below. Audio playback starts automatically.")
+            chatQuestion = ""
+            generateAndTellStory(question)
+            return
+        }
         val apiKey = secureKeyStore.readApiKey(selectedProvider)
         if (apiKey.isNullOrBlank()) { chatStatus = "Add your $selectedProvider API key in Settings first."; return }
         val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
