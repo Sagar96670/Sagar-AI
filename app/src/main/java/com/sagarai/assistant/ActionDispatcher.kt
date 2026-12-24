@@ -73,7 +73,7 @@ class ActionDispatcher(private val context: Context) {
 
             "call_number" -> {
                 val number = command.number.filter { it.isDigit() || it in "+*#,;()-" }
-                require(number.any { it.isDigit() }) { "No valid phone number was provided." }
+                require(number.any { it.isDigit() }) { "A contact name must be resolved and confirmed before dispatching a call; no valid phone number was provided." }
                 if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.CALL_PHONE)
                     != PackageManager.PERMISSION_GRANTED
                 ) {
