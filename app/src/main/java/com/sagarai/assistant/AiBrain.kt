@@ -230,7 +230,7 @@ class AiBrain {
             asksCall && number.isNotBlank() -> AssistantCommand("Call request received. I will verify the number before dialing.", "call_number", number = number)
             asksCall -> {
                 val contact = transcript.replace(
-                    Regex("(?i)\\b(call|phone|dial|please|to|the|number|ko|ka|ki|se)\\b|कॉल|फोन|लगाओ|लगाना|करो|मिला दो"),
+                    Regex("(?i)\\b(call|phone|dial|please|to|the|number|ko|ka|ki|se|karo|kar do)\\b|कॉल|फोन|लगाओ|लगाना|करो|मिला दो"),
                     " "
                 ).replace(Regex("\\s+"), " ").trim()
                 AssistantCommand(
@@ -239,17 +239,19 @@ class AiBrain {
                     query = contact
                 )
             }
-            listOf("open", "launch", "start", "खोलो", "खोल", "चालू करो").any { normalized.startsWith(it) } -> {
+            (listOf("open", "launch", "start", "खोलो", "खोल", "चालू करो").any { normalized.startsWith(it) } ||
+                listOf(" kholo", " khol do", " खोलो", " खोल दो").any { normalized.endsWith(it) }) -> {
                 val app = transcript.replace(
-                    Regex("(?i)^\\s*(please\\s+)?(open|launch|start)\\s+|^(खोलो|खोल|चालू करो)\\s*"),
+                    Regex("(?i)^\\s*(please\\s+)?(open|launch|start)\\s+|^(खोलो|खोल|चालू करो)\\s*|\\s+(kholo|khol do|खोलो|खोल दो)\\s*$"),
                     ""
                 ).replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
                 if (app.isBlank()) AssistantCommand("Kaunsa app open karna hai?", "none")
                 else AssistantCommand("Opening $app.", "open_app", query = app)
             }
-            listOf("close", "exit", "band", "बंद करो", "बंद कर").any { normalized.startsWith(it) } -> {
+            (listOf("close", "exit", "band", "बंद करो", "बंद कर").any { normalized.startsWith(it) } ||
+                listOf(" band karo", " बंद करो", " बंद कर दो").any { normalized.endsWith(it) }) -> {
                 val app = transcript.replace(
-                    Regex("(?i)^\\s*(please\\s+)?(close|exit)\\s+|^(band\\s+karo|बंद करो|बंद कर)\\s*"),
+                    Regex("(?i)^\\s*(please\\s+)?(close|exit)\\s+|^(band\\s+karo|बंद करो|बंद कर)\\s*|\\s+(band karo|बंद करो|बंद कर दो)\\s*$"),
                     ""
                 ).replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
                 AssistantCommand("Android safe close fallback ke saath $app handle kar raha hoon.", "close_app", query = app)
