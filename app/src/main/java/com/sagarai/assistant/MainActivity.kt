@@ -570,6 +570,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             }
         }
         if (alwaysListen &&
+            intent?.getBooleanExtra(JarvisWakeService.EXTRA_WAKE_WORD, false) != true &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) {
             requestNotificationPermissionAndStartWake()
