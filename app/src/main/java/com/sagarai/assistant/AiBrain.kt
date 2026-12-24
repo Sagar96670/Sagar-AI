@@ -147,7 +147,7 @@ class AiBrain {
         val integerType = if (openAi) "integer" else "integer"
         val actionType = JSONObject().put("type", stringType).put("enum", actionNames())
         val targetType = JSONObject().put("type", stringType)
-            .put("enum", JSONArray(listOf("general", "wifi", "accessibility")))
+            .put("enum", JSONArray(listOf("general", "wifi", "accessibility", "chrome", "youtube")))
         return JSONObject()
             .put("reply", JSONObject().put("type", stringType))
             .put("action", actionType)
@@ -453,6 +453,6 @@ class AiBrain {
             "scroll_screen", "click_middle_result", "play_pause", "expand_quick_settings",
             "expand_notifications", "wifi_toggle", "hotspot_settings", "none"
         )
-        val ALLOWED_SETTINGS_TARGETS = setOf("general", "wifi", "accessibility")
+        val ALLOWED_SETTINGS_TARGETS = setOf("general", "wifi", "accessibility", "chrome", "youtube")
     }
 }
