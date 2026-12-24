@@ -225,29 +225,32 @@ class AiBrain {
     private fun matchLocalIntent(transcript: String): AssistantCommand? {
         val normalized = transcript.trim().lowercase(Locale.ROOT)
         val number = Regex("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{7,}\\d)(?!\\d)").find(transcript)?.value.orEmpty()
-        val asksCall = listOf("call", "phone", "dial", "कॉल", "फोन लग", "फोन करो", "मिला दो").any { normalized.contains(it) }
+        val youtubePlay = Regex("(?i)^\\s*(?:please\\s+)?play\\s+(.+?)\\s+(?:on\\s+)?youtube\\s*$").find(transcript)
+        val hindiYoutubePlay = Regex("(?i)^\\s*(?:youtube|यूट्यूब)\\s+(?:par|pe|पर)\\s+(.+?)\\s+(?:chalao|chala do|bajao|चलाओ|बजाओ)\\s*$").find(transcript)
+        val openIntent = Regex("(?i)^\\s*(?:please\\s+)?(?:open|launch|start)\\b").containsMatchIn(transcript) ||
+            Regex("(?i)\\b(?:kholo|khol do|kholna)\\s*$|(?:खोलो|खोल दो|खोलना)\\s*$").containsMatchIn(transcript)
+        val asksCall = Regex("(?i)\\b(call|phone|dial)\\b|कॉल|फोन\\s*(?:लगाओ|लगाना|करो)|मिला\\s*दो").containsMatchIn(transcript)
         val youtubeSearch = Regex("(?i)(?:search youtube for|youtube search for)\\s+(.+)$").find(transcript)
         return when {
-            asksCall && number.isNotBlank() -> AssistantCommand("Call request received. I will verify the number before dialing.", "call_number", number = number)
-            asksCall -> {
-                val contact = transcript.replace(
-                    Regex("(?i)\\b(call|phone|dial|please|to|the|number|ko|ka|ki|se|karo|kar do)\\b|कॉल|फोन|लगाओ|लगाना|करो|मिला दो"),
-                    " "
-                ).replace(Regex("\\s+"), " ").trim()
-                AssistantCommand(
-                    if (contact.isBlank()) "Kise call karna hai? Contact ka naam ya phone number boliye." else "Contact number verify kar raha hoon.",
-                    "call_number",
-                    query = contact
-                )
+            youtubePlay != null || hindiYoutubePlay != null -> {
+                val query = (youtubePlay?.groupValues?.getOrNull(1) ?: hindiYoutubePlay?.groupValues?.getOrNull(1)).orEmpty().trim()
+                if (query.isBlank()) AssistantCommand("YouTube par kya play karna hai?", "none")
+                else AssistantCommand("YouTube par $query chala raha hoon.", "play_youtube_video", query = query)
             }
-            (listOf("open", "launch", "start", "खोलो", "खोल", "चालू करो").any { normalized.startsWith(it) } ||
-                listOf(" kholo", " khol do", " खोलो", " खोल दो").any { normalized.endsWith(it) }) -> {
-                val app = transcript.replace(
-                    Regex("(?i)^\\s*(please\\s+)?(open|launch|start)\\s+|^(खोलो|खोल|चालू करो)\\s*|\\s+(kholo|khol do|खोलो|खोल दो)\\s*$"),
-                    ""
-                ).replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
+            openIntent -> {
+                val app = transcript
+                    .replace(Regex("(?i)^\\s*(?:please\\s+)?(?:open|launch|start)\\s*"), "")
+                    .replace(Regex("(?i)\\s+(?:please\\s+)?(?:kholo|khol do|kholna)\\s*$"), "")
+                    .replace(Regex("(?:खोलो|खोल दो|खोलना)\\s*$"), "")
+                    .replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
                 if (app.isBlank()) AssistantCommand("Kaunsa app open karna hai?", "none")
                 else AssistantCommand("Opening $app.", "open_app", query = app)
+            }
+            asksCall && number.isNotBlank() -> AssistantCommand("Call request received. I will verify the number before dialing.", "call_number", number = number)
+            asksCall -> {
+                val contact = cleanContactName(transcript)
+                if (contact.isBlank()) AssistantCommand("Kise call karna hai? Contact ka naam ya phone number boliye.", "none")
+                else AssistantCommand("Contact number verify kar raha hoon.", "call_number", query = contact)
             }
             (listOf("close", "exit", "band", "बंद करो", "बंद कर").any { normalized.startsWith(it) } ||
                 listOf(" band karo", " बंद करो", " बंद कर दो").any { normalized.endsWith(it) }) -> {
@@ -257,17 +260,17 @@ class AiBrain {
                 ).replace(Regex("(?i)\\b(app|application)\\b"), "").trim()
                 AssistantCommand("Android safe close fallback ke saath $app handle kar raha hoon.", "close_app", query = app)
             }
-            youtubeSearch != null -> AssistantCommand("Searching YouTube for ${youtubeSearch.groupValues[1]}.", "focus_search", query = youtubeSearch.groupValues[1].trim(), target = "youtube")
+            youtubeSearch != null -> AssistantCommand("Searching YouTube for " + youtubeSearch.groupValues[1] + ".", "focus_search", query = youtubeSearch.groupValues[1].trim(), target = "youtube")
             listOf("youtube search box", "focus youtube search").any { normalized.contains(it) } -> AssistantCommand("Focusing YouTube search.", "focus_search", target = "youtube")
             listOf("pause youtube", "play pause", "resume video", "वीडियो रोक", "वीडियो चलाओ").any { normalized.contains(it) } -> AssistantCommand("Tapping media play/pause.", "play_pause")
             listOf("middle result", "second result", "beech wala result").any { normalized.contains(it) } -> AssistantCommand("Trying the middle visible result.", "click_middle_result", target = if (normalized.contains("chrome")) "chrome" else "youtube")
-            listOf("youtube", "यूट्यूब").any { normalized.contains(it) } &&
-                listOf("play", "चलाओ", "बजाओ", "गाना चला", "song play").any { normalized.contains(it) } -> {
+            listOf("youtube", "यूट्यूब").any { normalized.contains(it) } && listOf("play", "चलाओ", "बजाओ", "गाना चला", "song play").any { normalized.contains(it) } -> {
                 val query = transcript.replace(
                     Regex("(?i)\\byoutube\\b|\\bon\\b|\\bopen\\b|\\bkarke\\b|\\bplay\\b|\\bkaro\\b|\\bpar\\b|\\bpe\\b|यूट्यूब|पर|पे|खोलकर|खोलो|चलाओ|बजाओ|करो"),
                     " "
                 ).replace(Regex("\\s+"), " ").trim()
-                AssistantCommand("YouTube par $query chala raha hoon.", "play_youtube_video", query = query)
+                if (query.isBlank()) AssistantCommand("YouTube par kya play karna hai?", "none")
+                else AssistantCommand("YouTube par $query chala raha hoon.", "play_youtube_video", query = query)
             }
             listOf("youtube", "यूट्यूब").any { normalized.contains(it) } -> {
                 val query = Regex("(?i)(?:youtube|यूट्यूब)(?:\\s+(?:par|pe|में|me|search|सर्च))?\\s+(.+)$").find(transcript)?.groupValues?.getOrNull(1)?.trim().orEmpty()
@@ -276,10 +279,8 @@ class AiBrain {
             listOf("volume", "आवाज़", "आवाज", "वॉल्यूम").any { normalized.contains(it) } -> {
                 val n = Regex("\\b(\\d{1,3})\\b").find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 when {
-                    normalized.contains("up") || normalized.contains("बढ़ा") || normalized.contains("बढ़ा") ->
-                        AssistantCommand("Volume badha raha hoon.", "adjust_volume", query = "up")
-                    normalized.contains("down") || normalized.contains("कम") || normalized.contains("घटा") ->
-                        AssistantCommand("Volume kam kar raha hoon.", "adjust_volume", query = "down")
+                    normalized.contains("up") || normalized.contains("बढ़ा") || normalized.contains("बढ़ा") -> AssistantCommand("Volume badha raha hoon.", "adjust_volume", query = "up")
+                    normalized.contains("down") || normalized.contains("कम") || normalized.contains("घटा") -> AssistantCommand("Volume kam kar raha hoon.", "adjust_volume", query = "down")
                     n != null -> AssistantCommand("Volume $n percent kar raha hoon.", "set_volume", value = n.coerceIn(0,100))
                     else -> AssistantCommand("Volume percentage boliye.", "none")
                 }
@@ -307,14 +308,27 @@ class AiBrain {
                 val query = Regex("(?i)(?:search chrome|chrome search|browser search)(?:\\s+for)?\\s*(.*)$").find(transcript)?.groupValues?.getOrNull(1)?.trim().orEmpty()
                 AssistantCommand("Focusing Chrome search.", "focus_search", query = query, target = "chrome")
             }
-            listOf("youtube search box", "focus youtube search").any { normalized.contains(it) } -> AssistantCommand("Focusing YouTube search.", "focus_search", target = "youtube")
-            listOf("middle result", "second result", "beech wala result").any { normalized.contains(it) } -> AssistantCommand("Trying the middle visible result.", "click_middle_result", target = if (normalized.contains("chrome")) "chrome" else "youtube")
             listOf("wifi settings", "wi-fi settings", "वाईफाई सेटिंग").any { normalized.contains(it) } -> AssistantCommand("Opening Wi-Fi settings.", "open_settings", target = "wifi")
             listOf("accessibility settings", "accessibility", "एक्सेसिबिलिटी").any { normalized.contains(it) } -> AssistantCommand("Opening Accessibility settings.", "open_settings", target = "accessibility")
             listOf("settings", "सेटिंग्स").any { normalized.contains(it) } -> AssistantCommand("Opening Android Settings.", "open_settings")
             else -> null
         }
     }
+
+    private fun cleanContactName(raw: String): String {
+        var value = raw.trim().replace(Regex("[,;:.!?]+$"), "").trim()
+        repeat(5) {
+            val before = value
+            value = value.replace(Regex("(?i)^\\s*(?:please\\s+)?(?:call|phone|dial)\\s+"), "")
+                .replace(Regex("(?i)\\s+(?:(?:please\\s*)?(?:call\\s+karo|phone\\s+lagao|phone\\s+karo|dial\\s+karo|call|phone|dial)|ko|ka|ki|please|karo|kar\\s+do)\\s*$"), "")
+                .replace(Regex("^(?:कॉल|फोन)\\s*"), "")
+                .replace(Regex("\\s+(?:को|का|की|कॉल\\s+करो|फोन\\s+लगाओ|प्लीज|कृपया)$"), "").trim()
+            if (before == value) return@repeat
+        }
+        val filler = setOf("call", "phone", "dial", "please", "ko", "ka", "ki", "karo", "kar do", "call karo", "phone lagao", "phone karo", "कॉल", "फोन", "को", "का", "की", "करो", "लगाओ", "कृपया", "प्लीज")
+        return value.takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in filler }.orEmpty()
+    }
+
     private fun extractGeminiOutputText(response: JSONObject): String {
         // Some API revisions may expose output_text directly.
         response.optString("output_text").takeIf { it.isNotBlank() }?.let { return it }
@@ -427,9 +441,9 @@ class AiBrain {
         You are Sagar-AI, Sagar's friendly, helpful bhai-like Android assistant. Understand Hindi and English; speak naturally and warmly.
         Return only the required JSON object and one short spoken sentence for reply.
         Never invent a phone number; copy only a number explicitly spoken by the user.
-        For a call by contact name, put the spoken contact name in query and leave number blank;
+        For a call by contact name, put only the cleaned contact name in query and leave number blank; strip filler words (please, ko, ka, ki, call karo, phone lagao). If no real name or number remains, use action none and ask who to call; never create a call action with an empty/filler-only query;
         for a spoken phone number, put the exact number in number. Never guess either.
-        For opening or closing an installed app use open_app or close_app and put its app name in query.
+        Resolve explicit OPEN/LAUNCH and YouTube PLAY intents before considering CALL; an open/play request must never be emitted as call_number. For opening or closing an installed app use open_app or close_app and put its app name in query.
         For YouTube playback put only the requested song/video phrase in query. For Chrome or YouTube search-field actions use focus_search, set target to chrome or youtube, and put the search terms in query. Use scroll_screen with query up/down, click_middle_result with target chrome/youtube, play_pause for media controls, expand_quick_settings or expand_notifications for system panels, wifi_toggle for the Internet panel, and hotspot_settings for tethering settings.
         Use set_volume or adjust_volume for explicit volume requests; set_torch for explicit
         torch on/off; toggle_torch only for an unspecified toggle. For settings choose
