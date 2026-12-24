@@ -11,8 +11,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Stores the provider and an AES-GCM encrypted API key in private app preferences.
- * The AES key itself is generated and retained by Android Keystore and is not exportable.
+ * Provider preferences and AES-GCM encrypted API keys.
+ * The AES key is generated and retained by Android Keystore and is not exportable.
  */
 class SecureKeyStore(context: Context) {
     private val preferences = context.getSharedPreferences("sagar_ai_secure_settings", Context.MODE_PRIVATE)
@@ -23,21 +23,21 @@ class SecureKeyStore(context: Context) {
         preferences.edit().putString("provider", provider).apply()
     }
 
-    fun hasApiKey(): Boolean = !preferences.getString("encrypted_api_key", null).isNullOrBlank()
+    fun hasApiKey(provider: String): Boolean = !preferences.getString(keyName(provider), null).isNullOrBlank()
 
-    fun saveApiKey(apiKey: String) {
+    fun saveApiKey(provider: String, apiKey: String) {
         require(apiKey.isNotBlank()) { "API key cannot be empty" }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
         val encrypted = cipher.doFinal(apiKey.toByteArray(Charsets.UTF_8))
         val packed = cipher.iv + encrypted
         preferences.edit()
-            .putString("encrypted_api_key", Base64.encodeToString(packed, Base64.NO_WRAP))
+            .putString(keyName(provider), Base64.encodeToString(packed, Base64.NO_WRAP))
             .apply()
     }
 
-    fun readApiKey(): String? {
-        val encoded = preferences.getString("encrypted_api_key", null) ?: return null
+    fun readApiKey(provider: String): String? {
+        val encoded = preferences.getString(keyName(provider), null) ?: return null
         return try {
             val packed = Base64.decode(encoded, Base64.NO_WRAP)
             require(packed.size > IV_LENGTH)
@@ -51,9 +51,13 @@ class SecureKeyStore(context: Context) {
         }
     }
 
-    fun clearApiKey() {
-        preferences.edit().remove("encrypted_api_key").apply()
+    fun clearApiKey(provider: String) {
+        preferences.edit().remove(keyName(provider)).apply()
     }
+
+    private fun keyName(provider: String): String =
+        if (provider.equals("Gemini", ignoreCase = true)) "encrypted_api_key_gemini"
+        else "encrypted_api_key_openai"
 
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
