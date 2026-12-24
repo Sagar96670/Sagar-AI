@@ -940,7 +940,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (clean.length < 2) { statusText = "Wake word kam se kam 2 characters ka hona chahiye."; return }
         wakeWord = clean
         localState.edit().putString(JarvisWakeService.KEY_WAKE_WORD, clean).apply()
-        if (alwaysListen && localState.getBoolean("always_listen", false)) {
+        if (alwaysListen && !activeSession && localState.getBoolean("always_listen", false)) {
             try { startService(Intent(this, JarvisWakeService::class.java).setAction(JarvisWakeService.ACTION_REFRESH_WAKE_WORD)) } catch (_: Exception) { }
         }
         statusText = "Wake word saved: $clean"
