@@ -258,6 +258,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                     placeholder = { Text("Caller / time / follow-up note") },
                                     minLines = 2
                                 )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = { requestMissedCallAccess() }) {
+                                        Text("READ LAST MISSED CALL")
+                                    }
+                                    Button(
+                                        onClick = { summarizeMissedCall() },
+                                        enabled = missedCallDetails.isNotBlank() && !isSummarizingCall
+                                    ) {
+                                        Text(if (isSummarizingCall) "BRIEFING…" else "AI HINGLISH BRIEF")
+                                    }
+                                }
                                 TextButton(
                                     onClick = {
                                         val note = missedSummaryInput.trim()
@@ -270,10 +281,86 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                     enabled = missedSummaryInput.isNotBlank()
                                 ) { Text("SAVE SUMMARY NOTE", color = Color(0xFF54D6FF)) }
                                 Text(
-                                    "Manual local note only. Call-log and call-audio analysis are not enabled.",
+                                    "Call-log access is optional and permission-gated. Only the latest missed caller number/time is read; no call audio is accessed.",
                                     color = Color(0xFF9DB7CC),
                                     fontSize = 10.sp
                                 )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF102235)
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text("APP WORKFLOWS", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(8.dp))
+                                Text("Zomato search helper", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                OutlinedTextField(
+                                    value = zomatoQuery,
+                                    onValueChange = { zomatoQuery = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Restaurant / dish search") },
+                                    singleLine = true
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = { openWorkflowApp("com.application.zomato", "Zomato") }) {
+                                        Text("OPEN ZOMATO")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            workflowMessage = if (!accessibilityEnabled) {
+                                                "Enable Sagar-AI Accessibility first."
+                                            } else if (SagarAccessibilityService.fillSearchInActiveApp("com.application.zomato", zomatoQuery.trim())) {
+                                                "Search text filled. Review it and tap Search yourself."
+                                            } else {
+                                                "Search field not found. Open Zomato, go to its search screen, then try again."
+                                            }
+                                        },
+                                        enabled = zomatoQuery.isNotBlank()
+                                    ) { Text("FILL SEARCH") }
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Text("Instagram / Facebook caption", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                OutlinedTextField(
+                                    value = socialCaption,
+                                    onValueChange = { socialCaption = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Caption draft") },
+                                    minLines = 2
+                                )
+                                Button(
+                                    onClick = { generateSocialCaption() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = !isGeneratingCaption
+                                ) { Text(if (isGeneratingCaption) "GENERATING…" else "GENERATE AI CAPTION") }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = { openWorkflowApp("com.instagram.android", "Instagram") }) {
+                                        Text("OPEN INSTAGRAM")
+                                    }
+                                    OutlinedButton(onClick = { openWorkflowApp("com.facebook.katana", "Facebook") }) {
+                                        Text("OPEN FACEBOOK")
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { fillSocialCaption("com.instagram.android", "Instagram") },
+                                        enabled = socialCaption.isNotBlank()
+                                    ) { Text("FILL INSTAGRAM") }
+                                    Button(
+                                        onClick = { fillSocialCaption("com.facebook.katana", "Facebook") },
+                                        enabled = socialCaption.isNotBlank()
+                                    ) { Text("FILL FACEBOOK") }
+                                }
+                                Text(
+                                    "Open the app and navigate to its composer first. Sagar-AI only fills the caption; review and tap Post/Share yourself.",
+                                    color = Color(0xFF9DB7CC),
+                                    fontSize = 10.sp
+                                )
+                                if (workflowMessage.isNotBlank()) {
+                                    Text(workflowMessage, color = Color(0xFF8FE6C2), fontSize = 11.sp)
+                                }
                             }
                         }
                         Spacer(Modifier.height(12.dp))
