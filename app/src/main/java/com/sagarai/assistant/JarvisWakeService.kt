@@ -47,16 +47,18 @@ class JarvisWakeService : Service() {
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
             })
         }
-        startWakeListening()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_RESUME) {
             waitingForCommand = false
-            startWakeListening()
+            handler.postDelayed({ startWakeListening() }, 350L)
         } else if (intent?.action == ACTION_PAUSE) {
             waitingForCommand = true
             stopRecognition()
+        } else {
+            waitingForCommand = false
+            handler.postDelayed({ startWakeListening() }, 350L)
         }
         return START_STICKY
     }
