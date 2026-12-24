@@ -874,7 +874,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
     private fun localShortStory(friendName: String = ""): String {
         val hero = friendName.ifBlank { "Meera" }
-        return "Ek gaon mein $hero naam ka ek dayalu dost rehta tha. Ek din use raste mein ek zakhmi chidiya mili. Meera use ghar le aayi, paani diya aur uske pankh par marham lagaya. Kuch din baad chidiya phir se udne lagi. Meera ne use khule aasman mein chhod diya. Agli subah uske aangan mein kai chidiyaen aakar chahchahane lagi. Meera samajh gayi ki daya kabhi bekaar nahi jaati. Chhoti si madad bhi kisi ki zindagi badal sakti hai."
+        return "Ek gaon mein $hero naam ka ek dayalu dost rehta tha. Ek din use raste mein ek zakhmi chidiya mili. $hero use ghar le aaya, paani diya aur uske pankh par marham lagaya. Kuch din baad chidiya phir se udne lagi. $hero ne use khule aasman mein chhod diya. Agli subah uske aangan mein kai chidiyaen aakar chahchahane lagi. $hero samajh gaya ki daya kabhi bekaar nahi jaati. Chhoti si madad bhi kisi ki zindagi badal sakti hai."
     }
     private fun speakStory(story: String) {
         val engine = textToSpeech
