@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.CallLog
+import android.provider.ContactsContract
 import android.hardware.camera2.CameraManager
 import android.os.Bundle
 import android.os.Build
@@ -87,6 +88,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var settingsMessage by mutableStateOf("")
     private var pendingTorchCommand: AssistantCommand? = null
     private var pendingCallCommand: AssistantCommand? = null
+    private var pendingCallNumber by mutableStateOf("")
+    private var pendingCallName by mutableStateOf("")
     private val localState by lazy { getSharedPreferences("sagar_ai_local_state", MODE_PRIVATE) }
     private var busyMode by mutableStateOf(false)
     private var missedSummary by mutableStateOf("No missed-call summary recorded yet.")
@@ -158,9 +161,26 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         val command = pendingCallCommand
-        pendingCallCommand = null
-        if (granted && command != null) executeAndroidAction(command)
-        else if (!granted) statusText = "Phone permission denied; call was not placed."
+        if (granted && command != null) resolveCallAndConfirm(command)
+        else {
+            pendingCallCommand = null
+            if (!granted) {
+                statusText = "Phone permission denied; no call was placed."
+                speak(statusText)
+            }
+        }
+    }
+
+    private val contactsPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val command = pendingCallCommand
+        if (granted && command != null) requestCallPhonePermission(command)
+        else {
+            pendingCallCommand = null
+            statusText = "Contacts permission denied. I cannot look up that contact; say the full phone number instead."
+            speak(statusText)
+        }
     }
 
     private val callLogPermission = registerForActivityResult(
@@ -770,6 +790,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun processTranscript(transcript: String) {
+        if (handlePendingCallConfirmation(transcript)) return
         val apiKey = secureKeyStore.readApiKey(selectedProvider)
         if (apiKey.isNullOrBlank() && selectedProvider != "Gemini") {
             statusText = "Add your $selectedProvider API key in Settings first."
@@ -798,12 +819,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun executeAndroidAction(command: AssistantCommand) {
-        if (command.action == "call_number" &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (command.action == "call_number") {
             pendingCallCommand = command
-            statusText = "Phone permission needed before placing this call."
-            callPermission.launch(Manifest.permission.CALL_PHONE)
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                statusText = "Contacts permission needed to verify the caller name."
+                contactsPermission.launch(Manifest.permission.READ_CONTACTS)
+            } else {
+                requestCallPhonePermission(command)
+            }
             return
         }
         if (command.action == "toggle_torch" &&
@@ -829,6 +852,128 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+
+    private fun requestCallPhonePermission(command: AssistantCommand) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+            pendingCallCommand = command
+            statusText = "Phone permission needed before placing this call."
+            callPermission.launch(Manifest.permission.CALL_PHONE)
+        } else {
+            resolveCallAndConfirm(command)
+        }
+    }
+
+    private fun resolveCallAndConfirm(command: AssistantCommand) {
+        val spokenNumber = Regex("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{5,}\\d)(?!\\d)")
+            .find(command.number.ifBlank { command.query })?.value
+        val contactName = command.query.trim()
+        val number = spokenNumber?.filter { it.isDigit() || it == '+' }.orEmpty()
+        if (number.any { it.isDigit() }) {
+            askCallConfirmation(number, number)
+            pendingCallCommand = null
+            return
+        }
+        if (contactName.isBlank()) {
+            pendingCallCommand = null
+            statusText = "Kise call karna hai? Contact ka naam ya poora phone number boliye."
+            speak(statusText)
+            return
+        }
+        try {
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            )
+            val matches = mutableListOf<Pair<String, String>>()
+            contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$contactName%"),
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+            )?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numberIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (cursor.moveToNext()) {
+                    if (nameIndex >= 0 && numberIndex >= 0) {
+                        val name = cursor.getString(nameIndex).orEmpty()
+                        val phone = cursor.getString(numberIndex).orEmpty()
+                        if (phone.any(Char::isDigit)) matches.add(name to phone)
+                    }
+                }
+            }
+            val unique = matches.distinctBy { it.second.filter(Char::isDigit) }
+            when {
+                unique.isEmpty() -> {
+                    pendingCallCommand = null
+                    statusText = "Contact $contactName nahi mila. Please full phone number boliye ya contact ka exact naam batayein."
+                    speak(statusText)
+                }
+                unique.size > 1 -> {
+                    pendingCallCommand = null
+                    val choices = unique.take(3).joinToString(", ") { it.first }
+                    statusText = "Multiple contacts match $contactName: $choices. Please say the exact full name or number. No call was placed."
+                    speak(statusText)
+                }
+                else -> {
+                    pendingCallCommand = null
+                    askCallConfirmation(unique.first().second, unique.first().first)
+                }
+            }
+        } catch (_: SecurityException) {
+            pendingCallCommand = null
+            statusText = "Contacts permission is missing or was revoked. No call was placed."
+            speak(statusText)
+        } catch (error: Exception) {
+            pendingCallCommand = null
+            statusText = "Contact lookup failed: ${error.localizedMessage ?: "unknown error"}. Say the phone number instead."
+            speak(statusText)
+        }
+    }
+
+    private fun askCallConfirmation(number: String, displayName: String) {
+        pendingCallNumber = number
+        pendingCallName = displayName
+        statusText = "Call ${displayName.ifBlank { number }}? Say yes to confirm or no to cancel."
+        speak(statusText)
+    }
+
+    private fun handlePendingCallConfirmation(transcript: String): Boolean {
+        if (pendingCallNumber.isBlank()) return false
+        val answer = transcript.trim().lowercase(Locale.ROOT)
+        val yes = listOf("yes", "yeah", "confirm", "haan", "हां", "हाँ", "कर दो", "call karo").any { answer == it || answer.startsWith("$it ") }
+        val no = listOf("no", "cancel", "nahi", "नहीं", "ना", "मत करो").any { answer == it || answer.startsWith("$it ") }
+        if (!yes && !no) {
+            statusText = "Please say yes to place the call or no to cancel."
+            speak(statusText)
+            return true
+        }
+        val number = pendingCallNumber
+        val name = pendingCallName
+        pendingCallNumber = ""
+        pendingCallName = ""
+        if (no) {
+            statusText = "Call cancelled. No call was placed."
+            speak(statusText)
+            return true
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+            pendingCallCommand = AssistantCommand("Confirm call", "call_number", number = number)
+            callPermission.launch(Manifest.permission.CALL_PHONE)
+            return true
+        }
+        try {
+            val result = actionDispatcher.execute(AssistantCommand("Confirmed call", "call_number", number = number))
+            statusText = result
+            jsonLog = JSONObject().put("action", "call_number").put("name", name)
+                .put("number", number).put("execution", result).toString(2)
+            speak(result)
+        } catch (error: Exception) {
+            statusText = "Call failed: ${error.localizedMessage ?: "Unknown error"}. No silent retry was attempted."
+            speak(statusText)
+        }
+        return true
+    }
 
     private fun sendChatMessage() {
         val question = chatQuestion.trim()
