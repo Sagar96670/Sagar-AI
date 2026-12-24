@@ -159,7 +159,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (granted && pendingWakeEnable) {
             pendingWakeEnable = false
             requestNotificationPermissionAndStartWake()
-        } else if (granted) startListening()
+        } else if (granted) { beginActiveSession(); startListening() }
         else {
             pendingWakeEnable = false
             alwaysListen = false
@@ -844,7 +844,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                 Text(statusText, color = Color(0xFF54D6FF), fontSize = 14.sp)
                                 Spacer(Modifier.height(12.dp))
                                 Text(heardText, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-                        if (activeSession) Text("Active — 2m timeout", color = Color(0xFF69E6A6), fontSize = 12.sp)
+                        if (activeSession) Text("Conversation active · pauses after 2 min idle", color = Color(0xFF69E6A6), fontSize = 12.sp)
                         if (storyText.isNotBlank()) {
                             Spacer(Modifier.height(10.dp))
                             Text("STORY", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
@@ -1659,6 +1659,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED
         ) {
+            if (!activeSession) beginActiveSession()
             startListening()
         } else {
             audioPermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -1735,6 +1736,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     .build()
             )
         } catch (_: Exception) { }
+        requestRecognitionAudioFocus()
         engine.stop()
         speechSequence += 1L
         val sequence = speechSequence
@@ -1816,6 +1818,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     runOnUiThread {
                         if (utteranceId == finalSpeechUtteranceId) {
                             isTtsSpeaking = false
+                            abandonRecognitionAudioFocus()
                             if (storyText.isNotBlank()) storyStatus = "Story playback finished. You can continue speaking."
                             if (activeSession) { markSessionActivity(); scheduleFollowUpListen(400L) }
                         }
