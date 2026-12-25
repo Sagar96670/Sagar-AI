@@ -62,31 +62,31 @@ class AiBrain {
         }
 
     /** Chat-only path: it returns prose and never parses or dispatches device actions. */
+    /** General conversation uses a frontier model with optional live web grounding. */
     suspend fun askConversation(provider: AiProvider, apiKey: String, history: List<Pair<String, String>>, question: String): String =
         withContext(Dispatchers.IO) {
             require(apiKey.isNotBlank()) { "Add your $provider API key in Settings to use Chat." }
             require(question.isNotBlank()) { "Type a question first." }
             val answer = when (provider) {
                 AiProvider.OPENAI -> {
-                    val messages = JSONArray().put(JSONObject().put("role", "system").put(
-                        "content", "You are Sagar-AI, a smart, warm, natural Hindi/Hinglish conversation partner. Speak like a thoughtful friend in simple everyday language, match the user's tone, listen to recent context, remember relevant details, and don't ask again for information already provided. Be honest about uncertainty and limits; politely correct wrong assumptions and help solve tasks step by step. Ask one clear follow-up only when essential. This is chat-only: never output device actions or claim to have changed anything."
-                    ))
-                    history.takeLast(8).forEach { (user, assistant) ->
-                        messages.put(JSONObject().put("role", "user").put("content", user))
-                        messages.put(JSONObject().put("role", "assistant").put("content", assistant))
+                    val input = JSONArray()
+                    history.takeLast(20).forEach { (user, assistant) ->
+                        input.put(JSONObject().put("role", "user").put("content", user))
+                        input.put(JSONObject().put("role", "assistant").put("content", assistant))
                     }
-                    messages.put(JSONObject().put("role", "user").put("content", question))
-                    val body = JSONObject().put("model", "gpt-4o-mini").put("messages", messages).put("max_tokens", 700)
-                    val request = Request.Builder().url("https://api.openai.com/v1/chat/completions")
+                    input.put(JSONObject().put("role", "user").put("content", question))
+                    val body = JSONObject().put("model", OPENAI_FRONTIER_MODEL)
+                        .put("instructions", conversationPrompt()).put("input", input)
+                        .put("tools", JSONArray().put(JSONObject().put("type", "web_search"))).put("store", false)
+                    val request = Request.Builder().url(OPENAI_RESPONSES_URL)
                         .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
                         .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-                    JSONObject(execute(request, longRequestClient)).getJSONArray("choices")
-                        .getJSONObject(0).getJSONObject("message").getString("content").trim()
+                    extractOpenAiOutputText(JSONObject(execute(request, longRequestClient)))
                 }
                 AiProvider.GEMINI -> {
                     val prompt = buildString {
-                        append("You are Sagar-AI, a smart, warm, natural Hindi/Hinglish conversation partner. Answer in simple everyday Hindi/Hinglish or English matching the user. Listen carefully to the recent context, remember relevant details, and avoid asking the user to repeat information. Be honest about uncertainty and technical limits; politely push back when needed and guide the user through practical steps. Offer a useful next step when it genuinely helps. This is chat-only: do not output JSON or device actions, and never claim to have changed anything.\n\n")
-                        history.takeLast(8).forEach { (user, assistant) ->
+                        append(conversationPrompt()).append("\n\n")
+                        history.takeLast(20).forEach { (user, assistant) ->
                             append("User: ").append(user).append("\nAssistant: ").append(assistant).append("\n")
                         }
                         append("User: ").append(question).append("\nAssistant:")
@@ -94,12 +94,33 @@ class AiBrain {
                     val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
                         .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
                         .post(JSONObject().put("model", GEMINI_MODEL).put("store", false).put("input", prompt)
+                            .put("tools", JSONArray().put(JSONObject().put("type", "google_search")))
                             .toString().toRequestBody(JSON_MEDIA_TYPE)).build()
                     extractGeminiOutputText(JSONObject(execute(request, longRequestClient)))
                 }
             }
-            answer.ifBlank { throw IOException("The AI returned an empty chat reply.") }
+            answer.ifBlank { throw IOException("AI returned an empty chat reply.") }
         }
+
+    private fun conversationPrompt() = """
+        You are Sagar-AI, a capable, warm, natural conversational AI partner. Answer general questions, explanations, coding, reasoning, writing, and follow-ups directly; do not use keyword-template replies. Match Hindi, Hinglish, or English naturally. Use recent conversation context to resolve short references such as "uske baare mein" and "ise short karo". Be accurate and transparent: never invent current facts, prices, releases, specifications, or sources. For information that may have changed, use web search/Google Search grounding and cite sources. If evidence is missing or conflicting, say so plainly. Ask at most one short clarification only when necessary. Structure complex answers with concise headings, bullets, steps, or a short summary. Never claim to have executed a device action in chat.
+    """.trimIndent()
+
+    private fun extractOpenAiOutputText(response: JSONObject): String {
+        response.optString("output_text").takeIf { it.isNotBlank() }?.let { return it.trim() }
+        val output = response.optJSONArray("output") ?: throw IOException("OpenAI response contained no output.")
+        val text = StringBuilder()
+        for (i in 0 until output.length()) {
+            val item = output.optJSONObject(i) ?: continue
+            if (item.optString("type") != "message") continue
+            val content = item.optJSONArray("content") ?: continue
+            for (j in 0 until content.length()) {
+                val part = content.optJSONObject(j) ?: continue
+                if (part.optString("type") == "output_text") text.append(part.optString("text"))
+            }
+        }
+        return text.toString().trim().ifBlank { throw IOException("OpenAI returned no text answer.") }
+    }
 
     /** Attempts Gemini image editing; unsupported key/model access is reported to the UI. */
     suspend fun editPhoto(apiKey: String, imageBytes: ByteArray, mimeType: String, prompt: String): PhotoEditResult =
@@ -158,34 +179,66 @@ class AiBrain {
     }
 
     private fun askOpenAi(apiKey: String, transcript: String, history: List<Pair<String, String>>): AssistantCommand {
-        val schema = JSONObject()
-            .put("type", "object")
-            .put("additionalProperties", false)
-            .put("properties", schemaProperties(true))
-            .put("required", requiredFields())
-        val format = JSONObject().put("type", "json_schema").put("name", "sagar_ai_command")
-            .put("strict", true).put("schema", schema)
-        val messages = JSONArray()
-            .put(JSONObject().put("role", "system").put("content", systemPrompt()))
-        history.takeLast(8).forEach { (user, assistant) ->
-            messages.put(JSONObject().put("role", "user").put("content", user))
-            messages.put(JSONObject().put("role", "assistant").put("content", assistant))
+        val input = JSONArray()
+        history.takeLast(20).forEach { (user, assistant) ->
+            input.put(JSONObject().put("role", "user").put("content", user))
+            input.put(JSONObject().put("role", "assistant").put("content", assistant))
         }
-        messages.put(JSONObject().put("role", "user").put("content", transcript))
-        val body = JSONObject().put("model", "gpt-4o-mini").put("messages", messages)
-            .put("response_format", JSONObject().put("type", "json_schema").put("json_schema", format))
-        val request = Request.Builder().url("https://api.openai.com/v1/chat/completions")
+        input.put(JSONObject().put("role", "user").put("content", transcript))
+        val tools = JSONArray()
+            .put(JSONObject().put("type", "web_search"))
+            .put(deviceFunction("OPEN_APP", "Open an installed Android app only when explicitly requested.",
+                JSONObject().put("app_name", stringProperty("Installed app name")), listOf("app_name")))
+            .put(deviceFunction("PLAY_YOUTUBE", "Play the explicitly requested YouTube video or song.",
+                JSONObject().put("query", stringProperty("Exact video or song title")), listOf("query")))
+            .put(deviceFunction("MAKE_CALL", "Request a call only for an explicit positive call instruction. Never infer a contact or number.",
+                JSONObject().put("contact_name", stringProperty("Exact contact name, or empty string"))
+                    .put("phone_number", stringProperty("Exact user-spoken phone number, or empty string")),
+                listOf("contact_name", "phone_number")))
+        val body = JSONObject().put("model", OPENAI_FRONTIER_MODEL).put("instructions", systemPrompt())
+            .put("input", input).put("tools", tools).put("tool_choice", "auto").put("store", false)
+        val request = Request.Builder().url(OPENAI_RESPONSES_URL)
             .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-        val content = JSONObject(execute(request)).getJSONArray("choices").getJSONObject(0)
-            .getJSONObject("message").getString("content")
-        return parseCommand(content)
+        val response = JSONObject(execute(request, longRequestClient))
+        val output = response.optJSONArray("output") ?: throw IOException("OpenAI response contained no output.")
+        for (i in 0 until output.length()) {
+            val item = output.optJSONObject(i) ?: continue
+            if (item.optString("type") != "function_call") continue
+            val args = JSONObject(item.optString("arguments", "{}"))
+            return when (item.optString("name")) {
+                "OPEN_APP" -> {
+                    val app = args.optString("app_name").trim()
+                    require(app.isNotBlank()) { "Which app should I open?" }
+                    AssistantCommand("Opening $app.", "open_app", query = app)
+                }
+                "PLAY_YOUTUBE" -> {
+                    val query = cleanYouTubeQuery(args.optString("query"))
+                    require(query.isNotBlank()) { "Which video or song should I play?" }
+                    AssistantCommand("YouTube par $query play kar raha hoon.", "play_youtube_video", query = query)
+                }
+                "MAKE_CALL" -> {
+                    val name = args.optString("contact_name").trim()
+                    val number = args.optString("phone_number").trim()
+                    require(name.isNotBlank() || number.isNotBlank()) { "Kise call karna hai? Contact name ya number bataiye." }
+                    AssistantCommand("Call request samajh gaya. Dial karne se pehle contact verify karke confirmation loonga.",
+                        "call_number", number = number, query = name)
+                }
+                else -> throw IOException("OpenAI requested an unsupported device tool.")
+            }
+        }
+        return AssistantCommand(extractOpenAiOutputText(response), "none")
     }
 
-    /**
-     * Gemini 3.8 uses the Interactions API. The request is stateless so voice
-     * transcripts are not retained as server-side interaction history.
-     */
+    private fun stringProperty(description: String) = JSONObject()
+        .put("type", "string").put("description", description)
+
+    private fun deviceFunction(name: String, description: String, properties: JSONObject, required: List<String>) =
+        JSONObject().put("type", "function").put("name", name).put("description", description)
+            .put("strict", true)
+            .put("parameters", JSONObject().put("type", "object").put("properties", properties)
+                .put("required", JSONArray(required)).put("additionalProperties", false))
+
     private fun askGemini(apiKey: String, transcript: String, history: List<Pair<String, String>>): AssistantCommand {
         val models = listOf(GEMINI_MODEL) + GEMINI_FALLBACK_MODELS
         for (model in models) {
@@ -210,7 +263,7 @@ class AiBrain {
         val responseFormat = JSONArray().put(JSONObject().put("type", "text")
             .put("mime_type", "application/json").put("schema", responseSchema))
         val body = JSONObject().put("model", model).put("store", false)
-            .put("input", prompt).put("response_format", responseFormat)
+            .put("input", prompt).put("tools", JSONArray().put(JSONObject().put("type", "google_search"))).put("response_format", responseFormat)
         val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
             .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
@@ -500,6 +553,8 @@ class AiBrain {
         private const val GEMINI_MODEL = "gemini-3.8-flash"
         private val GEMINI_FALLBACK_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
         private const val IMAGE_MODEL = "gemini-2.5-flash-image"
+        private const val OPENAI_FRONTIER_MODEL = "gpt-6.3-astra"
+        private const val OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
         private const val GEMINI_INTERACTIONS_URL =
             "https://generativelanguage.googleapis.com/v1beta/interactions"
 
