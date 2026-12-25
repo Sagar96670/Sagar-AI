@@ -295,7 +295,7 @@ class AiBrain {
     private fun askGeminiModel(apiKey: String, transcript: String, model: String, history: List<Pair<String, String>>): AssistantCommand {
         val responseSchema = JSONObject().put("type", "object").put("additionalProperties", false)
             .put("properties", schemaProperties(false)).put("required", requiredFields())
-        val historyText = history.takeLast(8).joinToString("\n") { (user, assistant) ->
+        val historyText = history.takeLast(20).joinToString("\n") { (user, assistant) ->
             "Earlier user: $user\nEarlier Sagar-AI: $assistant"
         }
         val prompt = systemPrompt() + "\n\nRecent conversation context (may be empty):\n" + historyText +
