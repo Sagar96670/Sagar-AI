@@ -451,6 +451,7 @@ class AiBrain {
             .put("parameters", JSONObject().put("type", "object").put("properties", properties)
                 .put("required", JSONArray(required)).put("additionalProperties", false))
 
+    // Walk configured Gemini models; retry transient RPM bursts twice with bounded exponential backoff before switching model/provider.
     private suspend fun askGemini(apiKey: String, transcript: String, history: List<Pair<String, String>>, memorySummary: String, selectedModel: String): AssistantCommand {
         val models = (listOf(selectedModel) + GEMINI_FALLBACK_MODELS).distinct()
         var lastError: Exception? = null
