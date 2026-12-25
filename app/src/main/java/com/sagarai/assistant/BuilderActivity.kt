@@ -230,7 +230,11 @@ class BuilderActivity : ComponentActivity() {
                                                         return true
                                                     }
                                                 }
-                                                loadDataWithBaseURL("https://appassets.androidplatform.net/", html, "text/html", "UTF-8", null)
+                                                val errorMonitor = "<script>window.addEventListener('error',function(e){console.error('Runtime error: '+(e.message||'unknown')+' at '+(e.filename||'')+':'+(e.lineno||0));});window.addEventListener('unhandledrejection',function(e){console.error('Unhandled promise rejection: '+String(e.reason));});</script>"
+                                                val monitoredHtml = if (html.contains("</head>", true))
+                                                    html.replace(Regex("(?i)</head>"), errorMonitor + "</head>")
+                                                else errorMonitor + html
+                                                loadDataWithBaseURL("https://appassets.androidplatform.net/", monitoredHtml, "text/html", "UTF-8", null)
                                             }
                                         },
                                         onRelease = { webView ->
