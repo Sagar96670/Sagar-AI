@@ -390,7 +390,7 @@ class AiBrain {
         val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
             .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-        val response = JSONObject(execute(request, client, "Gemini", model))
+        val response = JSONObject(execute(request, longRequestClient, "Gemini", model))
         val steps = response.optJSONArray("steps")
         if (steps != null) {
             for (i in 0 until steps.length()) {
