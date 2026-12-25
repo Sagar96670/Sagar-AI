@@ -224,8 +224,12 @@ class BuilderActivity : ComponentActivity() {
                                                         return true
                                                     }
                                                 }
-                                                loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                                                loadDataWithBaseURL("https://appassets.androidplatform.net/", html, "text/html", "UTF-8", null)
                                             }
+                                        },
+                                        onRelease = { webView ->
+                                            webView.stopLoading()
+                                            webView.destroy()
                                         }
                                     )
                                 }
