@@ -82,6 +82,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private lateinit var actionDispatcher: ActionDispatcher
 
     private var heardText by mutableStateOf("Tap the microphone and speak.")
+    private var pendingVoiceTranscript by mutableStateOf("")
+    private var showVoiceTranscriptDialog by mutableStateOf(false)
     private var statusText by mutableStateOf("Sagar-AI systems ready")
     private var jsonLog by mutableStateOf("{ }")
     private var isListening by mutableStateOf(false)
@@ -284,15 +286,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             ?.firstOrNull()
                         if (!result.isNullOrBlank()) {
                             heardText = result
+                            pendingVoiceTranscript = result
+                            showVoiceTranscriptDialog = true
                             markSessionActivity()
-                            processTranscript(result)
                         } else if (activeSession) {
                             scheduleFollowUpListen(400L)
                         } else {
                             statusText = "I couldn't understand. Please try again."
                         }
                     }
-                    override fun onPartialResults(partialResults: Bundle?) = Unit
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                        if (partial.isNotBlank()) {
+                            heardText = partial
+                            statusText = "Listening…"
+                        }
+                    }
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                 })
             }
@@ -315,6 +326,46 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             .padding(22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        if (showVoiceTranscriptDialog) {
+                            AlertDialog(
+                                onDismissRequest = {
+                                    showVoiceTranscriptDialog = false
+                                    pendingVoiceTranscript = ""
+                                    if (activeSession) scheduleFollowUpListen(500L)
+                                },
+                                title = { Text("Review voice transcript") },
+                                text = {
+                                    Column {
+                                        Text("Check names or words that speech recognition may have misheard. Nothing runs until you tap Send.",
+                                            color = Color(0xFF9DB7CC), fontSize = 12.sp)
+                                        Spacer(Modifier.height(8.dp))
+                                        OutlinedTextField(
+                                            value = pendingVoiceTranscript,
+                                            onValueChange = { pendingVoiceTranscript = it },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            label = { Text("Edit transcript") },
+                                            minLines = 2
+                                        )
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        val finalText = aiBrain.normalizeTranscript(pendingVoiceTranscript)
+                                        showVoiceTranscriptDialog = false
+                                        pendingVoiceTranscript = ""
+                                        if (finalText.isNotBlank()) processTranscript(finalText)
+                                        else if (activeSession) scheduleFollowUpListen(400L)
+                                    }, enabled = pendingVoiceTranscript.isNotBlank()) { Text("SEND") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = {
+                                        showVoiceTranscriptDialog = false
+                                        pendingVoiceTranscript = ""
+                                        if (activeSession) scheduleFollowUpListen(500L)
+                                    }) { Text("CANCEL") }
+                                }
+                            )
+                        }
                         if (showAccessibilityDialog) {
                             AlertDialog(
                                 onDismissRequest = { showAccessibilityDialog = false },
@@ -860,10 +911,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         Spacer(Modifier.height(18.dp))
                         Button(
                             onClick = { requestOrStartListening() },
-                            enabled = !isListening,
+                            enabled = !isListening || isTtsSpeaking || textToSpeech?.isSpeaking == true,
                             modifier = Modifier.fillMaxWidth().height(60.dp)
                         ) {
-                            Text(if (isListening) "LISTENING…" else "🎙  TALK TO SAGAR-AI", fontSize = 16.sp)
+                            Text(
+                                when {
+                                    isListening -> "LISTENING…"
+                                    isTtsSpeaking || textToSpeech?.isSpeaking == true -> "INTERRUPT & SPEAK"
+                                    else -> "🎙  TALK TO SAGAR-AI"
+                                },
+                                fontSize = 16.sp
+                            )
                         }
                         Spacer(Modifier.height(10.dp))
                         OutlinedButton(
@@ -1128,7 +1186,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         lifecycleScope.launch {
             statusText = "Thinking with $selectedProvider…"
             try {
-                val proposed = aiBrain.ask(provider, apiKey.orEmpty(), transcript, voiceConversationHistory.takeLast(8))
+                val proposed = aiBrain.ask(provider, apiKey.orEmpty(), transcript, voiceConversationHistory.takeLast(20))
                 val command = if (proposed.action == "call_number" && !isExplicitPositiveCallRequest(transcript)) {
                     AssistantCommand("Samajh gaya — aap call nahi karna chahte. Main video play karne wali baat par dhyan deta hoon.", "none")
                 } else proposed
@@ -1662,7 +1720,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             == PackageManager.PERMISSION_GRANTED
         ) {
             if (!activeSession) beginActiveSession()
-            startListening()
+            if (isTtsSpeaking || textToSpeech?.isSpeaking == true) {
+                // Explicit tap-to-barge-in: stop speech first, then hand the audio route to STT.
+                speechSequence += 1L
+                textToSpeech?.stop()
+                isTtsSpeaking = false
+                finalSpeechUtteranceId = ""
+                abandonRecognitionAudioFocus()
+                sessionHandler.postDelayed({ if (activeSession && !isListening && !recognitionStarting) startListening() }, 180L)
+            } else startListening()
         } else {
             audioPermission.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -1752,7 +1818,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun splitForSpeech(message: String): List<String> {
-        val sentences = message.trim().split(Regex("(?<=[.!?।])\\s+")).filter { it.isNotBlank() }
+        val spokenText = message
+            .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s*"), "")
+            .replace(Regex("[*_~`]"), "")
+            .replace(Regex("\\[([^]]+)]\\((https?://[^)]+)\\)"), "$1")
+            .replace(Regex("(?m)^\\s*[-•]+\\s*"), "")
+            .replace(Regex("[\\p{So}\\p{Sk}]+"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+        val sentences = spokenText.split(Regex("(?<=[.!?।])\\s+")).filter { it.isNotBlank() }
         val chunks = mutableListOf<String>()
         sentences.forEach { sentence ->
             if (sentence.length <= 190) chunks.add(sentence)
