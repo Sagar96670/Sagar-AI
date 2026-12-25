@@ -1700,7 +1700,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             return
         }
         val apiKey = secureKeyStore.readApiKey(selectedProvider)?.trim()
-        if (apiKey.isNullOrBlank()) { promptForApiKey(selectedProvider); chatStatus = "API key required. Open Settings to add it."; return }
+        if (apiKey.isNullOrBlank()) {
+            promptForApiKey(selectedProvider)
+            chatStatus = "API key required. Open Settings to add it."
+            reportAiError(IllegalStateException("API key is missing. Open Settings to add it."),
+                selectedProvider, if (selectedProvider == "Gemini") geminiModel else openAiModel, speakNotice = true)
+            return
+        }
         val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
         val requestModel = if (provider == AiProvider.GEMINI) geminiModel else openAiModel
         val previous = chatHistory
@@ -2055,6 +2061,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 withContext(Dispatchers.Main) {
                     if (sequence == speechSequence) {
                         statusText = "Cloud voice unavailable; using Android voice."
+                        jsonLog = JSONObject().put("status", "cloud_tts_fallback")
+                            .put("provider", "OpenAI TTS").put("model", "gpt-4o-mini-tts")
+                            .put("message", error.localizedMessage ?: "Cloud voice failed; Android TTS fallback selected.")
+                            .toString(2)
                         startAndroidSpeech(chunks, sequence)
                     }
                 }
