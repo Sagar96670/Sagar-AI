@@ -48,19 +48,33 @@ class AiBrain {
         .callTimeout(150, TimeUnit.SECONDS)
         .build()
 
-    suspend fun ask(provider: AiProvider, apiKey: String, transcript: String, history: List<Pair<String, String>> = emptyList(), memorySummary: String = "", model: String = ""): AssistantCommand =
+    suspend fun ask(provider: AiProvider, apiKey: String, transcript: String, history: List<Pair<String, String>> = emptyList(), memorySummary: String = "", model: String = "", fallbackOpenAiKey: String = ""): AssistantCommand =
         withContext(Dispatchers.IO) {
             require(transcript.isNotBlank()) { "I did not receive a voice transcript." }
             val localCommand = matchLocalIntent(transcript)
-            if (localCommand != null && localCommand.action != "none" && isExplicitLocalDeviceCommand(transcript)) {
-                return@withContext localCommand
-            }
+            if (localCommand != null && localCommand.action != "none" && isExplicitLocalDeviceCommand(transcript)) return@withContext localCommand
             when (provider) {
                 AiProvider.OPENAI -> {
                     require(apiKey.isNotBlank()) { "API key is missing. Open Settings to add it." }
                     askOpenAi(apiKey, transcript, history, memorySummary, model.ifBlank { OPENAI_DEFAULT_MODEL })
                 }
-                AiProvider.GEMINI -> { require(apiKey.isNotBlank()) { "Gemini API key is missing. Open Settings to add it." }; askGemini(apiKey, transcript, history, memorySummary, model.ifBlank { GEMINI_DEFAULT_MODEL }) }
+                AiProvider.GEMINI -> {
+                    require(apiKey.isNotBlank()) { "Gemini API key is missing. Open Settings to add it." }
+                    try { askGemini(apiKey, transcript, history, memorySummary, model.ifBlank { GEMINI_DEFAULT_MODEL }) }
+                    catch (error: Exception) {
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        val canFailover = error is AiRequestException && (error.statusCode == 429 || error.statusCode in 500..599) ||
+                            error !is AiRequestException && error is IOException
+                        if (!canFailover || fallbackOpenAiKey.isBlank()) throw error
+                        try { askOpenAi(fallbackOpenAiKey, transcript, history, memorySummary, OPENAI_DEFAULT_MODEL) }
+                        catch (fallbackError: Exception) {
+                            if (fallbackError is kotlinx.coroutines.CancellationException) throw fallbackError
+                            throw AiRequestException((fallbackError as? AiRequestException)?.statusCode ?: (error as? AiRequestException)?.statusCode ?: 0,
+                                "Gemini → OpenAI", (fallbackError as? AiRequestException)?.modelName ?: OPENAI_DEFAULT_MODEL,
+                                "Gemini failover ke baad OpenAI bhi unavailable hai. Gemini: " + error.message.orEmpty() + "; OpenAI: " + fallbackError.message.orEmpty())
+                        }
+                    }
+                }
             }
         }
 
@@ -153,7 +167,15 @@ class AiBrain {
 
     /** Keep local templates for unmistakable commands only; questions and casual mentions go to the LLM. */
     private fun isExplicitLocalDeviceCommand(text: String): Boolean =
-        Regex("(?i)^\\s*(?:please\\s+)?(?:open|launch|start|close|exit|play|pause|resume|call|phone|dial|turn\\s+on|turn\\s+off|set\\s+volume|increase\\s+volume|decrease\\s+volume|volume\\s+(?:up|down)|set\\s+brightness|scroll\\s+(?:up|down)|expand\\s+|search\\s+(?:youtube|chrome)|youtube\\s+search|wifi\\s+(?:on|off)|toggle\\s+wifi|torch\\s+(?:on|off))\\b|^(?:मुझे\\s+)?(?:खोलो|खोल\\s+दो|चलाओ|बजाओ|कॉल\\s+करो|फोन\\s+लगाओ|स्क्रॉल\\s+(?:ऊपर|नीचे))").containsMatchIn(text.trim())
+        Regex("(?i)^\\s*(?:please\\s+)?(?:open|launch|start|close|exit|play|pause|resume|call|phone|dial|turn\\s+on|turn\\s+off|set\\s+volume|increase\\s+volume|decrease\\s+volume|volume\\s+(?:up|down)|set\\s+brightness|scroll\\s+(?:up|down)|expand\\s+|search\\s+(?:youtube|chrome)|youtube\\s+search|wifi\\s+(?:on|off)|toggle\\s+wifi|torch\\s+(?:on|off))\\b|^(?:मुझे\\s+)?(?:खोलो|खोल\\s+दो|चलाओ|बजाओ|कॉल\\s+करो|फोन\\s+लगाओ|स्क्रॉल\\s+(?:ऊपर|नीचे))|(?i)^\\s*(?:youtube|यूट्यूब)\\s+(?:on\\s+kar(?:o|do)|khol(?:o|\\s+do)|open\\s+it)\\b").containsMatchIn(text.trim())
+
+    /** Explicit app-launch fallback only; CALL is never handled locally here. */
+    fun fallbackSimpleDeviceCommand(transcript: String): AssistantCommand? {
+        val text = transcript.trim()
+        if (text.isBlank() || Regex("(?i)\\b(?:mat|nahi|nahin|don't|dont|do not|never)\\b.{0,55}\\b(?:call|phone|dial|lagao|lagana)\\b").containsMatchIn(text)) return null
+        if (!Regex("(?i)^\\s*(?:(?:please\\s+)?(?:open|launch|start)\\b|(?:youtube|यूट्यूब)\\s+(?:on\\s+kar(?:o|do)|khol(?:o|\\s+do)|open\\s+it)\\b|(?:मुझे\\s+)?(?:खोलो|खोल\\s+दो))").containsMatchIn(text)) return null
+        return matchLocalIntent(text)?.takeIf { it.action == "open_app" || it.action == "open_youtube" }
+    }
 
     /** Conservative Hindi/Hinglish STT repair; never fuzzy-rewrites contact names or removes negation. */
     fun normalizeTranscript(raw: String): String {
@@ -433,11 +455,25 @@ class AiBrain {
         val models = (listOf(selectedModel) + GEMINI_FALLBACK_MODELS).distinct()
         var lastError: Exception? = null
         for (model in models) {
-            try { return askGeminiModel(apiKey, transcript, model, history, memorySummary) }
-            catch (error: Exception) {
-                if (error is kotlinx.coroutines.CancellationException) throw error
-                lastError = error
-                if (error !is AiRequestException || error.statusCode !in listOf(400, 404, 422)) throw error
+            var attempt = 0
+            while (attempt < 2) {
+                try { return askGeminiModel(apiKey, transcript, model, history, memorySummary) }
+                catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    lastError = error
+                    val code = (error as? AiRequestException)?.statusCode
+                    val lower = error.message.orEmpty().lowercase(Locale.ROOT)
+                    val daily = code == 429 && listOf("per_day", "per day", "requestsperday", "daily quota", "daily limit", "billing", "quota exhausted", "limit: 0").any { lower.contains(it) }
+                    val retryable = code == 429 && !daily || code in listOf(500, 502, 503, 504)
+                    val nextModel = code in listOf(400, 404, 422, 429, 500, 502, 503, 504)
+                    if (retryable && attempt == 0) {
+                        kotlinx.coroutines.delay(350L * (1L shl attempt))
+                        attempt++
+                        continue
+                    }
+                    if (!nextModel) throw error
+                    break
+                }
             }
         }
         throw lastError ?: IOException("Gemini is unavailable. Change model in Settings or check API key, quota and network.")
