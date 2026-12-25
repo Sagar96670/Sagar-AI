@@ -19,6 +19,12 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.AudioRecord
+import android.media.AudioFormat
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.media.AudioAttributes
 import android.speech.tts.Voice
 import androidx.activity.ComponentActivity
@@ -72,6 +78,7 @@ import java.util.Locale
 import java.io.ByteArrayOutputStream
 import java.text.DateFormat
 import java.util.Date
+import java.io.File
 import android.provider.Settings
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
@@ -84,6 +91,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var heardText by mutableStateOf("Tap the microphone and speak.")
     private var pendingVoiceTranscript by mutableStateOf("")
     private var showVoiceTranscriptDialog by mutableStateOf(false)
+    private var reviewBeforeSend by mutableStateOf(true)
+    private var showApiKeyPrompt by mutableStateOf(false)
+    private var apiKeyPromptProvider by mutableStateOf("OpenAI")
+    private var cloudNeuralTts by mutableStateOf(true)
+    private var handsFreeBargeIn by mutableStateOf(false)
+    private var chatMemorySummary by mutableStateOf("")
+    private var voiceMemorySummary by mutableStateOf("")
+    private var chatExchangeCount = 0
+    private var voiceExchangeCount = 0
+    private var lastChatSummaryCount = 0
+    private var lastVoiceSummaryCount = 0
+    private var cloudTtsPlayer: MediaPlayer? = null
+    private var cloudTtsFile: File? = null
+    @Volatile private var bargeInMonitoring = false
+    private var bargeInRecorder: AudioRecord? = null
+    private var bargeInThread: Thread? = null
+    private var bargeInEchoCanceler: AcousticEchoCanceler? = null
+    private var bargeInNoiseSuppressor: NoiseSuppressor? = null
     private var statusText by mutableStateOf("Sagar-AI systems ready")
     private var jsonLog by mutableStateOf("{ }")
     private var isListening by mutableStateOf(false)
@@ -235,6 +260,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         voiceSpeed = localState.getFloat("tts_voice_speed", 0.94f).coerceIn(0.85f, 1.05f)
         voicePitch = localState.getFloat("tts_voice_pitch", 0.98f).coerceIn(0.90f, 1.10f)
         voiceGender = localState.getString("tts_voice_gender", "female") ?: "female"
+        reviewBeforeSend = localState.getBoolean("review_before_send", true)
+        cloudNeuralTts = localState.getBoolean("cloud_neural_tts", true)
+        handsFreeBargeIn = localState.getBoolean("hands_free_barge_in", false)
+        chatMemorySummary = localState.getString("chat_memory_summary", "").orEmpty()
+        voiceMemorySummary = localState.getString("voice_memory_summary", "").orEmpty()
+        chatExchangeCount = localState.getInt("chat_exchange_count", 0)
+        voiceExchangeCount = localState.getInt("voice_exchange_count", 0)
+        lastChatSummaryCount = localState.getInt("chat_summary_count", 0)
+        lastVoiceSummaryCount = localState.getInt("voice_summary_count", 0)
         chatHistory = loadChatHistory()
         voiceConversationHistory = loadConversationHistory("voice_conversation_history")
         ttsHindi = localState.getBoolean("tts_hindi_locale", true)
@@ -285,10 +319,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()
                         if (!result.isNullOrBlank()) {
-                            heardText = result
-                            pendingVoiceTranscript = result
-                            showVoiceTranscriptDialog = true
+                            val normalized = aiBrain.normalizeTranscript(result)
+                            heardText = normalized
+                            pendingVoiceTranscript = normalized
                             markSessionActivity()
+                            if (reviewBeforeSend) showVoiceTranscriptDialog = true
+                            else {
+                                pendingVoiceTranscript = ""
+                                processTranscript(normalized)
+                            }
                         } else if (activeSession) {
                             scheduleFollowUpListen(400L)
                         } else {
@@ -326,6 +365,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             .padding(22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        if (showApiKeyPrompt) {
+                            AlertDialog(
+                                onDismissRequest = { showApiKeyPrompt = false },
+                                title = { Text("$apiKeyPromptProvider API key required") },
+                                text = { Text("Sagar-AI cannot contact $apiKeyPromptProvider yet. Save your API key in Settings; it will be encrypted locally and verified before use.") },
+                                confirmButton = {
+                                    Button(onClick = {
+                                        selectedProvider = apiKeyPromptProvider
+                                        secureKeyStore.saveProvider(apiKeyPromptProvider)
+                                        apiKeyInput = ""
+                                        showSettings = true
+                                        showApiKeyPrompt = false
+                                        settingsMessage = "Add your $apiKeyPromptProvider API key, then tap SAVE ENCRYPTED API KEY."
+                                    }) { Text("OPEN SETTINGS") }
+                                },
+                                dismissButton = { TextButton(onClick = { showApiKeyPrompt = false }) { Text("NOT NOW") } }
+                            )
+                        }
                         if (showVoiceTranscriptDialog) {
                             AlertDialog(
                                 onDismissRequest = {
@@ -781,8 +838,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                         onClick = {
                                             try {
                                                 secureKeyStore.saveApiKey(selectedProvider, apiKeyInput.trim())
+                                                check(secureKeyStore.readApiKey(selectedProvider) == apiKeyInput.trim()) {
+                                                    "Saved key could not be read back securely."
+                                                }
                                                 apiKeyInput = ""
-                                                settingsMessage = "API key encrypted and saved on this device."
+                                                showApiKeyPrompt = false
+                                                settingsMessage = "API key encrypted, saved and verified on this device."
                                             } catch (error: Exception) {
                                                 settingsMessage = error.localizedMessage ?: "Could not save API key."
                                             }
@@ -797,6 +858,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                             settingsMessage = "Saved API key cleared from this device."
                                         }
                                     ) { Text("Remove saved API key", color = Color(0xFFFF9C9C)) }
+                                    Text(
+                                        if (secureKeyStore.hasApiKey(selectedProvider)) "✓ $selectedProvider API key is saved securely"
+                                        else "No $selectedProvider API key saved on this device",
+                                        color = if (secureKeyStore.hasApiKey(selectedProvider)) Color(0xFF8FE6C2) else Color(0xFFFFC66D),
+                                        fontSize = 11.sp
+                                    )
                                     if (settingsMessage.isNotBlank()) {
                                         Text(settingsMessage, color = Color(0xFF8FE6C2), fontSize = 12.sp)
                                     }
@@ -817,6 +884,47 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                     OutlinedTextField(value = wakeWord, onValueChange = { wakeWord = it.lowercase(Locale.ROOT).take(24) }, modifier = Modifier.fillMaxWidth(), label = { Text("Custom wake word") }, singleLine = true)
                                     OutlinedButton(onClick = { saveWakeWord(wakeWord) }, modifier = Modifier.fillMaxWidth()) { Text("SAVE WAKE WORD") }
                                     Spacer(Modifier.height(12.dp))
+                                    Text("VOICE INPUT", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(if (reviewBeforeSend) "Review before Send" else "Auto-send final transcript",
+                                                color = Color.White, fontWeight = FontWeight.Medium)
+                                            Text(if (reviewBeforeSend) "Edit the recognized words before any command runs."
+                                                else "Final transcript is sent automatically; calls still require explicit confirmation.",
+                                                color = Color(0xFF9DB7CC), fontSize = 10.sp)
+                                        }
+                                        Switch(checked = reviewBeforeSend, onCheckedChange = {
+                                            reviewBeforeSend = it
+                                            localState.edit().putBoolean("review_before_send", it).apply()
+                                        })
+                                    }
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("Hands-free barge-in", color = Color.White, fontWeight = FontWeight.Medium)
+                                            Text("Detect your voice while Sagar-AI speaks. Off by default to avoid speaker echo.",
+                                                color = Color(0xFF9DB7CC), fontSize = 10.sp)
+                                        }
+                                        Switch(checked = handsFreeBargeIn, onCheckedChange = {
+                                            handsFreeBargeIn = it
+                                            localState.edit().putBoolean("hands_free_barge_in", it).apply()
+                                            if (!it) stopHandsFreeBargeInMonitor()
+                                            else if (isTtsSpeaking) startHandsFreeBargeInMonitor()
+                                        })
+                                    }
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("Cloud neural voice", color = Color.White, fontWeight = FontWeight.Medium)
+                                            Text("OpenAI neural Hindi/Indian-English voice; Android TTS is the offline/API fallback.",
+                                                color = Color(0xFF9DB7CC), fontSize = 10.sp)
+                                        }
+                                        Switch(checked = cloudNeuralTts, onCheckedChange = {
+                                            cloudNeuralTts = it
+                                            localState.edit().putBoolean("cloud_neural_tts", it).apply()
+                                        })
+                                    }
                                     Text("VOICE OUTPUT", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
                                     Text("Voice Speed: ${String.format(Locale.US, "%.2f", voiceSpeed)}×", color = Color.White, fontSize = 13.sp)
                                     Text("Voice Pitch: ${String.format(Locale.US, "%.2f", voicePitch)}×", color = Color.White, fontSize = 13.sp)
