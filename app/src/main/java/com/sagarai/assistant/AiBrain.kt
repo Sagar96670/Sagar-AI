@@ -789,8 +789,8 @@ class AiBrain {
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private const val GEMINI_DEFAULT_MODEL = "gemini-2.5-flash"
-        private val GEMINI_FALLBACK_MODELS = listOf("gemini-2.0-flash", "gemini-2.0-flash-lite")
+        private const val GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
+        private val GEMINI_FALLBACK_MODELS = listOf("gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
         private const val IMAGE_MODEL = "gemini-2.5-flash-image"
         private const val OPENAI_DEFAULT_MODEL = "gpt-4.1-mini"
         private val OPENAI_FALLBACK_MODELS = listOf("gpt-4o-mini")
