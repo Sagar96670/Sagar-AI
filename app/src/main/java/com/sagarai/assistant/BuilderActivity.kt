@@ -240,7 +240,7 @@ class BuilderActivity : ComponentActivity() {
         val provider = if (providerName.equals("Gemini", true)) AiProvider.GEMINI else AiProvider.OPENAI
         val model = getSharedPreferences("sagar_ai_local_state", MODE_PRIVATE)
             .getString(if (provider == AiProvider.GEMINI) "gemini_model" else "openai_model",
-                if (provider == AiProvider.GEMINI) "gemini-2.5-flash" else "gpt-4.1-mini")
+                if (provider == AiProvider.GEMINI) "gemini-3.8-flash" else "gpt-4.1-mini")
             .orEmpty()
         busy = true
         status = "Soch raha hoon… generating a complete HTML/CSS/JS bundle."
