@@ -134,7 +134,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var showSettings by mutableStateOf(false)
     private var selectedProvider by mutableStateOf("OpenAI")
     private var openAiModel by mutableStateOf("gpt-4.1-mini")
-    private var geminiModel by mutableStateOf("gemini-2.5-flash")
+    private var geminiModel by mutableStateOf("gemini-3.8-flash")
     private var apiKeyInput by mutableStateOf("")
     private var settingsMessage by mutableStateOf("")
     private var pendingTorchCommand: AssistantCommand? = null
@@ -259,7 +259,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         actionDispatcher = ActionDispatcher(this)
         selectedProvider = secureKeyStore.getProvider()
         openAiModel = localState.getString("openai_model", "gpt-4.1-mini") ?: "gpt-4.1-mini"
-        geminiModel = localState.getString("gemini_model", "gemini-2.5-flash") ?: "gemini-2.5-flash"
+        geminiModel = localState.getString("gemini_model", "gemini-3.8-flash") ?: "gemini-3.8-flash"
         busyMode = localState.getBoolean("busy_mode", false)
         voiceSpeed = localState.getFloat("tts_voice_speed", 0.94f).coerceIn(0.85f, 1.05f)
         voicePitch = localState.getFloat("tts_voice_pitch", 0.98f).coerceIn(0.90f, 1.10f)
@@ -848,7 +848,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                         modifier = Modifier.fillMaxWidth(),
                                         singleLine = true,
                                         label = { Text("Model ID") },
-                                        supportingText = { Text("OpenAI: gpt-4.1-mini · Gemini: gemini-2.5-flash. Unsupported models fall back when possible.") }
+                                        supportingText = { Text("OpenAI: gpt-4.1-mini · Gemini: gemini-3.8-flash. Unsupported models fall back when possible.") }
                                     )
                                     Spacer(Modifier.height(12.dp))
                                     Text("API KEY", color = Color.White, fontWeight = FontWeight.Bold)
