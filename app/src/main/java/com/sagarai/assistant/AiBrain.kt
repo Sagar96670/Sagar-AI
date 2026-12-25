@@ -50,7 +50,9 @@ class AiBrain {
         withContext(Dispatchers.IO) {
             require(transcript.isNotBlank()) { "I did not receive a voice transcript." }
             val localCommand = matchLocalIntent(transcript)
-            if (localCommand != null) return@withContext localCommand
+            if (localCommand != null && localCommand.action != "none" && isExplicitLocalDeviceCommand(transcript)) {
+                return@withContext localCommand
+            }
             when (provider) {
                 AiProvider.OPENAI -> {
                     require(apiKey.isNotBlank()) { "API key is missing. Open Settings to add it." }
@@ -120,6 +122,10 @@ class AiBrain {
         }
         return text.toString().trim().ifBlank { throw IOException("OpenAI returned no text answer.") }
     }
+
+    /** Keep local templates for unmistakable commands only; questions and casual mentions go to the LLM. */
+    private fun isExplicitLocalDeviceCommand(text: String): Boolean =
+        Regex("(?i)^\\\\s*(?:please\\\\s+)?(?:open|launch|start|close|exit|play|pause|resume|call|phone|dial|turn\\\\s+on|turn\\\\s+off|set\\\\s+volume|increase\\\\s+volume|decrease\\\\s+volume|volume\\\\s+(?:up|down)|set\\\\s+brightness|scroll\\\\s+(?:up|down)|expand\\\\s+|search\\\\s+(?:youtube|chrome)|youtube\\\\s+search|wifi\\\\s+(?:on|off)|toggle\\\\s+wifi|torch\\\\s+(?:on|off))\\\\b|^(?:मुझे\\\\s+)?(?:खोलो|खोल\\\\s+दो|चलाओ|बजाओ|कॉल\\\\s+करो|फोन\\\\s+लगाओ|स्क्रॉल\\\\s+(?:ऊपर|नीचे))").containsMatchIn(text.trim())
 
     /** Conservative STT cleanup: normalize spacing and a few high-confidence product/action spellings without rewriting names or negation. */
     fun normalizeTranscript(raw: String): String {
