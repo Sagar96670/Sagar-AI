@@ -614,7 +614,7 @@ class AiBrain {
         var value = raw
         val youtubeMatch = Regex("(?i)youtube|यूट्यूब").find(value)
         if (youtubeMatch != null) value = value.substring(youtubeMatch.range.last + 1)
-        value = value.replace(Regex("(?i)\\b(?:main|mujhe|zara|ek|please|open|opened|karke|kar ke|play|karo|chala|chalao|chala do|bajao|on|par|pe|ko|the|a|call|phone|dial|lagao|lagana|mat|nahi|nahin|bol|raha|hun|ki)\\b"), " ")
+        value = value.replace(Regex("(?i)\\b(?:main|mujhe|zara|jara|ek|please|plz|open|opened|karke|kar ke|play|playing|karo|kar do|chala|chalao|chala do|bajao|baja do|suno|sunao|dikhao|search|youtube|video|song|music|on|par|pe|ko|the|a|call|phone|dial|lagao|lagana|mat|nahi|nahin|bol|raha|rahi|hun|hoon|ki|ke|hai|please)\\b"), " ")
             .replace(Regex("(?:खोलकर|खोल के|खोलो|चलाओ|चला दो|बजाओ|करो|मुझे|ज़रा|जरा|एक|मैं|में|पर|को)"), " ")
             .replace(Regex("\\s+"), " ").trim()
         value = value.replace(Regex("(?i)^(?:video|song|music)\\s*$"), "")
