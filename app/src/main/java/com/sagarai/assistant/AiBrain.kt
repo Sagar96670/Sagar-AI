@@ -64,28 +64,41 @@ class AiBrain {
             }
         }
 
-    /** Chat-only path: it returns prose and never parses or dispatches device actions. */
-    /** General conversation uses a frontier model with optional live web grounding. */
-    suspend fun askConversation(provider: AiProvider, apiKey: String, history: List<Pair<String, String>>, question: String, memorySummary: String = "", model: String = ""): String =
+    /** Chat-only path: returns prose and never dispatches device actions. */
+    suspend fun askConversation(provider: AiProvider, apiKey: String, history: List<Pair<String, String>>,
+                                 question: String, memorySummary: String = "", model: String = ""): String =
         withContext(Dispatchers.IO) {
             require(apiKey.isNotBlank()) { "Add your $provider API key in Settings to use Chat." }
             require(question.isNotBlank()) { "Type a question first." }
-            val answer = when (provider) {
+            when (provider) {
                 AiProvider.OPENAI -> {
                     val input = JSONArray()
-                    if (memorySummary.isNotBlank()) input.put(JSONObject().put("role", "developer").put("content", "Compact long-term memory; use only when relevant:\n$memorySummary"))
+                    if (memorySummary.isNotBlank()) input.put(JSONObject().put("role", "developer")
+                        .put("content", "Compact long-term memory; use only when relevant:\n$memorySummary"))
                     history.takeLast(20).forEach { (user, assistant) ->
                         input.put(JSONObject().put("role", "user").put("content", user))
                         input.put(JSONObject().put("role", "assistant").put("content", assistant))
                     }
                     input.put(JSONObject().put("role", "user").put("content", question))
-                    val body = JSONObject().put("model", model.ifBlank { OPENAI_DEFAULT_MODEL })
-                        .put("instructions", conversationPrompt()).put("input", input)
-                        .put("tools", JSONArray().put(JSONObject().put("type", "web_search"))).put("store", false)
-                    val request = Request.Builder().url(OPENAI_RESPONSES_URL)
-                        .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
-                        .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-                    extractOpenAiOutputText(JSONObject(execute(request, longRequestClient, "OpenAI", model.ifBlank { OPENAI_DEFAULT_MODEL })))
+                    var lastError: Exception? = null
+                    var answer = ""
+                    for (candidate in (listOf(model.ifBlank { OPENAI_DEFAULT_MODEL }) + OPENAI_FALLBACK_MODELS).distinct()) {
+                        try {
+                            val body = JSONObject().put("model", candidate).put("instructions", conversationPrompt())
+                                .put("input", input).put("tools", JSONArray().put(JSONObject().put("type", "web_search")))
+                                .put("store", false)
+                            val request = Request.Builder().url(OPENAI_RESPONSES_URL)
+                                .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
+                                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+                            answer = extractOpenAiOutputText(JSONObject(execute(request, longRequestClient, "OpenAI", candidate)))
+                            break
+                        } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                            lastError = error
+                            if (error !is AiRequestException || error.statusCode !in listOf(400, 404, 422)) throw error
+                        }
+                    }
+                    answer.ifBlank { throw lastError ?: IOException("OpenAI returned an empty chat reply.") }
                 }
                 AiProvider.GEMINI -> {
                     val prompt = buildString {
@@ -96,15 +109,26 @@ class AiBrain {
                         }
                         append("User: ").append(question).append("\nAssistant:")
                     }
-                    val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
-                        .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
-                        .post(JSONObject().put("model", model.ifBlank { GEMINI_DEFAULT_MODEL }).put("store", false).put("input", prompt)
-                            .put("tools", JSONArray().put(JSONObject().put("type", "google_search")))
-                            .toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-                    extractGeminiOutputText(JSONObject(execute(request, longRequestClient, "Gemini", model.ifBlank { GEMINI_DEFAULT_MODEL })))
+                    var lastError: Exception? = null
+                    var answer = ""
+                    for (candidate in (listOf(model.ifBlank { GEMINI_DEFAULT_MODEL }) + GEMINI_FALLBACK_MODELS).distinct()) {
+                        try {
+                            val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
+                                .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
+                                .post(JSONObject().put("model", candidate).put("store", false).put("input", prompt)
+                                    .put("tools", JSONArray().put(JSONObject().put("type", "google_search")))
+                                    .toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+                            answer = extractGeminiOutputText(JSONObject(execute(request, longRequestClient, "Gemini", candidate)))
+                            break
+                        } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                            lastError = error
+                            if (error !is AiRequestException || error.statusCode !in listOf(400, 404, 422)) throw error
+                        }
+                    }
+                    answer.ifBlank { throw lastError ?: IOException("Gemini returned an empty chat reply.") }
                 }
             }
-            answer.ifBlank { throw IOException("AI returned an empty chat reply.") }
         }
 
     private fun conversationPrompt() = """
