@@ -1599,6 +1599,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val last = if (voice) lastVoiceSummaryCount else lastChatSummaryCount
         if (count - last < 5 || apiKey.isBlank()) return
         val previous = if (voice) voiceMemorySummary else chatMemorySummary
+        // Throttle failed summary attempts too; retry after five more exchanges.
+        if (voice) {
+            lastVoiceSummaryCount = count
+            localState.edit().putInt("voice_summary_count", count).apply()
+        } else {
+            lastChatSummaryCount = count
+            localState.edit().putInt("chat_summary_count", count).apply()
+        }
         lifecycleScope.launch {
             try {
                 val summary = aiBrain.summarizeMemory(provider, apiKey, previous, history).trim().take(900)
@@ -2262,6 +2270,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         sessionHandler.removeCallbacksAndMessages(null)
+        speechSequence += 1L
         recognitionStarting = false
         isListening = false
         isTtsSpeaking = false
