@@ -1683,7 +1683,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             .put("message", detail)
             .toString(2)
         statusText = "AI error: $detail"
-        if (speakNotice) speak("AI request failed. $detail")
+        if (speakNotice) speak("AI request failed for $provider. Please check the action log for details.")
     }
 
     private fun sendChatMessage() {
