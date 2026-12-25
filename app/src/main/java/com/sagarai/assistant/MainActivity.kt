@@ -2131,7 +2131,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             bargeInThread = Thread {
                 val buffer = ShortArray(1024)
                 var voicedWindows = 0
-                while (bargeInMonitoring && isTtsSpeaking) {
+                while (bargeInMonitoring) {
                     val count = try { recorder.read(buffer, 0, buffer.size) } catch (_: Exception) { -1 }
                     if (count <= 0) break
                     var energy = 0.0
