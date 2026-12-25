@@ -966,6 +966,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                         valueRange = 0.85f..1.05f,
                                         steps = 6
                                     )
+                                    Text(
+                                        if (!cloudNeuralTts) "Cloud neural voice disabled · using Android TTS."
+                                        else if (secureKeyStore.hasApiKey("OpenAI")) "Cloud neural voice ready · OpenAI key saved; Android fallback enabled."
+                                        else "Cloud neural voice selected · save an OpenAI key to activate it; Android TTS remains available.",
+                                        color = Color(0xFF9DB7CC), fontSize = 10.sp
+                                    )
                                     Text(voiceQualityNote, color = Color(0xFFFFC66D), fontSize = 11.sp)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
