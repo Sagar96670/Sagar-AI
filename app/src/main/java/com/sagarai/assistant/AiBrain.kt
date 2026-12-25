@@ -210,6 +210,70 @@ class AiBrain {
         }
     }
 
+    /** Generate or repair a complete, self-contained HTML/CSS/JS project bundle. */
+    suspend fun generateBuilderHtml(
+        provider: AiProvider,
+        apiKey: String,
+        prompt: String,
+        previousHtml: String = "",
+        model: String = ""
+    ): String = withContext(Dispatchers.IO) {
+        require(apiKey.isNotBlank()) { "API key is missing. Open Settings to add it." }
+        require(prompt.isNotBlank()) { "Describe the website or app you want to build." }
+        val system = """
+            You are Sagar-AI Builder, a senior frontend engineer. Return ONLY one complete, runnable HTML document,
+            with <!doctype html>, embedded CSS and JavaScript, and no Markdown fences or explanations.
+            Build a polished, mobile-first responsive prototype. All visible buttons, forms, tabs, navigation,
+            toggles and interactions must work with real client-side state. Use semantic accessible HTML,
+            sensible empty/error states, keyboard support, and responsive layouts. No external frameworks,
+            CDNs, remote scripts, imports, build tools, or network dependencies. Keep all CSS in <style> and
+            all JavaScript in <script>. Do not use Android bridges, native interfaces, or privileged APIs.
+            Use localStorage only for ordinary project UI state. Ensure the page works from a local WebView.
+        """.trimIndent()
+        val fullPrompt = buildString {
+            append(system).append("\n\nUser request: ").append(prompt)
+            if (previousHtml.isNotBlank()) {
+                append("\n\nExisting complete HTML to edit (preserve working features unless asked to change):\n")
+                append(previousHtml.take(90000))
+                append("\n\nApply the requested change and return the full updated HTML document, not a diff.")
+            }
+        }
+        val models = when (provider) {
+            AiProvider.OPENAI -> (listOf(model.ifBlank { OPENAI_DEFAULT_MODEL }) + OPENAI_FALLBACK_MODELS).distinct()
+            AiProvider.GEMINI -> (listOf(model.ifBlank { GEMINI_DEFAULT_MODEL }) + GEMINI_FALLBACK_MODELS).distinct()
+        }
+        var lastError: Exception? = null
+        for (candidate in models) {
+            try {
+                val request = when (provider) {
+                    AiProvider.OPENAI -> Request.Builder().url(OPENAI_RESPONSES_URL)
+                        .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
+                        .post(JSONObject().put("model", candidate).put("instructions", system)
+                            .put("input", fullPrompt).put("store", false)
+                            .toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+                    AiProvider.GEMINI -> Request.Builder().url(GEMINI_INTERACTIONS_URL)
+                        .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
+                        .post(JSONObject().put("model", candidate).put("store", false).put("input", fullPrompt)
+                            .toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+                }
+                val raw = JSONObject(execute(request, longRequestClient, provider.name, candidate))
+                val generated = if (provider == AiProvider.OPENAI) extractOpenAiOutputText(raw) else extractGeminiOutputText(raw)
+                val html = generated.trim().removePrefix("```html").removePrefix("```")
+                    .removeSuffix("```").trim()
+                require(html.contains("<html", true) && html.contains("</html>", true) &&
+                    html.contains("<style", true) && html.contains("<script", true)) {
+                    "Builder response was incomplete. Please retry with a more specific request."
+                }
+                return@withContext html
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                lastError = error
+                if (error !is AiRequestException || error.statusCode !in listOf(400, 404, 422)) throw error
+            }
+        }
+        throw lastError ?: IOException("Builder model unavailable. Change model in Settings.")
+    }
+
     /** Attempts Gemini image editing; unsupported key/model access is reported to the UI. */
     suspend fun editPhoto(apiKey: String, imageBytes: ByteArray, mimeType: String, prompt: String): PhotoEditResult =
         withContext(Dispatchers.IO) {
@@ -266,7 +330,20 @@ class AiBrain {
             .put("target", targetType)
     }
 
-    private fun askOpenAi(apiKey: String, transcript: String, history: List<Pair<String, String>>, memorySummary: String, model: String): AssistantCommand {
+    private fun askOpenAi(apiKey: String, transcript: String, history: List<Pair<String, String>>, memorySummary: String, selectedModel: String): AssistantCommand {
+        var lastError: Exception? = null
+        for (model in (listOf(selectedModel) + OPENAI_FALLBACK_MODELS).distinct()) {
+            try { return askOpenAiModel(apiKey, transcript, history, memorySummary, model) }
+            catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                lastError = error
+                if (error !is AiRequestException || error.statusCode !in listOf(400, 404, 422)) throw error
+            }
+        }
+        throw lastError ?: IOException("OpenAI models are unavailable. Change model in Settings.")
+    }
+
+    private fun askOpenAiModel(apiKey: String, transcript: String, history: List<Pair<String, String>>, memorySummary: String, model: String): AssistantCommand {
         val input = JSONArray()
         if (memorySummary.isNotBlank()) input.put(JSONObject().put("role", "developer").put("content", "Compact long-term memory; use only when relevant:\n$memorySummary"))
         history.takeLast(20).forEach { (user, assistant) ->
@@ -363,13 +440,18 @@ class AiBrain {
         else -> throw IOException("AI requested an unsupported device tool.")
     }
 
+    private fun geminiDeviceFunction(name: String, description: String, properties: JSONObject, required: List<String>) =
+        JSONObject().put("type", "function").put("name", name).put("description", description)
+            .put("parameters", JSONObject().put("type", "object").put("properties", properties)
+                .put("required", JSONArray(required)).put("additionalProperties", false))
+
     private fun deviceTools(): JSONArray = JSONArray()
         .put(JSONObject().put("type", "google_search"))
-        .put(deviceFunction("OPEN_APP", "Open an installed Android app only when explicitly requested.",
+        .put(geminiDeviceFunction("OPEN_APP", "Open an installed Android app only when explicitly requested.",
             JSONObject().put("app_name", stringProperty("Installed app name")), listOf("app_name")))
-        .put(deviceFunction("PLAY_YOUTUBE", "Play the explicitly requested YouTube video or song.",
+        .put(geminiDeviceFunction("PLAY_YOUTUBE", "Play the explicitly requested YouTube video or song.",
             JSONObject().put("query", stringProperty("Exact video or song title")), listOf("query")))
-        .put(deviceFunction("MAKE_CALL", "Request a call only for an explicit positive call instruction. Never infer a contact or number.",
+        .put(geminiDeviceFunction("MAKE_CALL", "Request a call only for an explicit positive call instruction. Never infer a contact or number.",
             JSONObject().put("contact_name", stringProperty("Exact contact name, or empty string"))
                 .put("phone_number", stringProperty("Exact user-spoken phone number, or empty string")),
             listOf("contact_name", "phone_number")))
@@ -687,6 +769,7 @@ class AiBrain {
         private val GEMINI_FALLBACK_MODELS = listOf("gemini-2.0-flash", "gemini-2.0-flash-lite")
         private const val IMAGE_MODEL = "gemini-2.5-flash-image"
         private const val OPENAI_DEFAULT_MODEL = "gpt-4.1-mini"
+        private val OPENAI_FALLBACK_MODELS = listOf("gpt-4o-mini")
         private const val OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
         private const val GEMINI_INTERACTIONS_URL =
             "https://generativelanguage.googleapis.com/v1beta/interactions"
