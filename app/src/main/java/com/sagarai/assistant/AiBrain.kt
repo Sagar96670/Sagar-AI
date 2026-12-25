@@ -260,6 +260,38 @@ class AiBrain {
         throw IOException("Gemini is unavailable or rejected the request. Check the API key, model access, quota, and network, then retry.")
     }
 
+    private fun parseDeviceFunction(name: String, args: JSONObject): AssistantCommand = when (name) {
+        "OPEN_APP" -> {
+            val app = args.optString("app_name").trim()
+            require(app.isNotBlank()) { "Which app should I open?" }
+            AssistantCommand("Opening $app.", "open_app", query = app)
+        }
+        "PLAY_YOUTUBE" -> {
+            val query = cleanYouTubeQuery(args.optString("query"))
+            require(query.isNotBlank()) { "Which video or song should I play?" }
+            AssistantCommand("YouTube par $query play kar raha hoon.", "play_youtube_video", query = query)
+        }
+        "MAKE_CALL" -> {
+            val nameValue = args.optString("contact_name").trim()
+            val number = args.optString("phone_number").trim()
+            require(nameValue.isNotBlank() || number.isNotBlank()) { "Kise call karna hai? Contact name ya number bataiye." }
+            AssistantCommand("Call request samajh gaya. Dial karne se pehle contact verify karke confirmation loonga.",
+                "call_number", number = number, query = nameValue)
+        }
+        else -> throw IOException("AI requested an unsupported device tool.")
+    }
+
+    private fun deviceTools(): JSONArray = JSONArray()
+        .put(JSONObject().put("type", "google_search"))
+        .put(deviceFunction("OPEN_APP", "Open an installed Android app only when explicitly requested.",
+            JSONObject().put("app_name", stringProperty("Installed app name")), listOf("app_name")))
+        .put(deviceFunction("PLAY_YOUTUBE", "Play the explicitly requested YouTube video or song.",
+            JSONObject().put("query", stringProperty("Exact video or song title")), listOf("query")))
+        .put(deviceFunction("MAKE_CALL", "Request a call only for an explicit positive call instruction. Never infer a contact or number.",
+            JSONObject().put("contact_name", stringProperty("Exact contact name, or empty string"))
+                .put("phone_number", stringProperty("Exact user-spoken phone number, or empty string")),
+            listOf("contact_name", "phone_number")))
+
     private fun askGeminiModel(apiKey: String, transcript: String, model: String, history: List<Pair<String, String>>): AssistantCommand {
         val responseSchema = JSONObject().put("type", "object").put("additionalProperties", false)
             .put("properties", schemaProperties(false)).put("required", requiredFields())
@@ -272,11 +304,23 @@ class AiBrain {
         val responseFormat = JSONArray().put(JSONObject().put("type", "text")
             .put("mime_type", "application/json").put("schema", responseSchema))
         val body = JSONObject().put("model", model).put("store", false)
-            .put("input", prompt).put("tools", JSONArray().put(JSONObject().put("type", "google_search"))).put("response_format", responseFormat)
+            .put("input", prompt).put("tools", deviceTools()).put("response_format", responseFormat)
         val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
             .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-        return parseCommand(extractGeminiOutputText(JSONObject(execute(request))))
+        val response = JSONObject(execute(request))
+        val steps = response.optJSONArray("steps")
+        if (steps != null) {
+            for (i in 0 until steps.length()) {
+                val step = steps.optJSONObject(i) ?: continue
+                if (step.optString("type") != "function_call") continue
+                val name = step.optString("name")
+                val args = step.optJSONObject("arguments")
+                    ?: try { JSONObject(step.optString("arguments", "{}")) } catch (_: Exception) { JSONObject() }
+                return parseDeviceFunction(name, args)
+            }
+        }
+        return parseCommand(extractGeminiOutputText(response))
     }
 
     private fun isTransientGeminiFailure(error: Exception): Boolean {
