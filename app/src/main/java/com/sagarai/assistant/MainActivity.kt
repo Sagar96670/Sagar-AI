@@ -1323,7 +1323,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val apiKey = secureKeyStore.readApiKey(selectedProvider)?.trim()
         val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
         val requestModel = if (provider == AiProvider.GEMINI) geminiModel else openAiModel
-        jsonLog = JSONObject().put("status", "loading").put("message", "Soch raha hoon...").toString(2)
+        jsonLog = JSONObject().put("status", "loading").put("message", "Soch raha hoon...")
+            .put("provider", selectedProvider).put("model", requestModel)
+            .put("key_present", !apiKey.isNullOrBlank()).toString(2)
         lifecycleScope.launch {
             statusText = "Soch raha hoon..."
             try {
@@ -1653,7 +1655,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun reportAiError(error: Exception, provider: String, model: String, speakNotice: Boolean) {
         val apiError = error as? AiRequestException
         val statusCode = apiError?.statusCode ?: 0
-        val detail = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+        val rawDetail = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+        val detail = if (apiError?.statusCode in listOf(400, 404, 422))
+            "$rawDetail. Change model in Settings and retry." else rawDetail
         jsonLog = JSONObject()
             .put("status_code", statusCode)
             .put("provider", apiError?.providerName ?: provider)
@@ -1684,7 +1688,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val previous = chatHistory
         chatQuestion = ""
         isChatBusy = true
-        jsonLog = JSONObject().put("status", "loading").put("message", "Soch raha hoon...").toString(2)
+        jsonLog = JSONObject().put("status", "loading").put("message", "Soch raha hoon...")
+            .put("provider", selectedProvider).put("model", requestModel)
+            .put("key_present", true).toString(2)
         chatStatus = "Soch raha hoon..."
         lifecycleScope.launch {
             try {
@@ -2000,8 +2006,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(message: String) {
+        if (message.isBlank()) {
+            jsonLog = JSONObject().put("status", "tts_skipped").put("message", "Reply text was blank; TTS was not called.").toString(2)
+            return
+        }
         val chunks = splitForSpeech(message)
-        if (chunks.isEmpty()) return
+        if (chunks.isEmpty()) {
+            jsonLog = JSONObject().put("status", "tts_skipped").put("message", "Reply became empty after speech cleanup.").toString(2)
+            return
+        }
         val cleaned = chunks.joinToString(". ")
         val openAiKey = if (cloudNeuralTts && ::secureKeyStore.isInitialized)
             secureKeyStore.readApiKey("OpenAI") else null
@@ -2071,6 +2084,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val engine = textToSpeech
         if (engine == null) {
             isTtsSpeaking = false
+            jsonLog = JSONObject().put("status", "tts_unavailable").put("provider", "Android TTS")
+                .put("model", "system engine").put("message", "TTS engine is not initialized. Reply remains visible.")
+                .toString(2)
             statusText = "Voice output is not ready. The reply remains visible on screen."
             abandonRecognitionAudioFocus()
             if (activeSession) scheduleFollowUpListen(600L)
@@ -2303,7 +2319,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     }
                 }
             })
-        } else if (storyText.isNotBlank()) storyStatus = "TTS unavailable · story text remains visible."
+        } else {
+            voiceQualityNote = "Android TTS initialization failed. Check the installed text-to-speech engine and voice data."
+            jsonLog = JSONObject().put("status", "tts_unavailable").put("provider", "Android TTS")
+                .put("model", "system engine").put("message", voiceQualityNote).toString(2)
+            if (storyText.isNotBlank()) storyStatus = "TTS unavailable · story text remains visible."
+        }
     }
 
     override fun onDestroy() {
