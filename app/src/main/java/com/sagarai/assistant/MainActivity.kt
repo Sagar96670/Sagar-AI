@@ -1204,6 +1204,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun stopStoryPlayback() {
         sessionHandler.removeCallbacks(storyStopListenRunnable)
+        speechSequence += 1L
+        stopHandsFreeBargeInMonitor()
+        stopCloudTtsPlayer()
         finalSpeechUtteranceId = ""
         textToSpeech?.stop()
         isTtsSpeaking = false
@@ -1888,12 +1891,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             if (!activeSession) beginActiveSession()
             if (isTtsSpeaking || textToSpeech?.isSpeaking == true) {
                 // Explicit tap-to-barge-in: stop speech first, then hand the audio route to STT.
-                speechSequence += 1L
-                textToSpeech?.stop()
-                isTtsSpeaking = false
-                finalSpeechUtteranceId = ""
-                abandonRecognitionAudioFocus()
-                sessionHandler.postDelayed({ if (activeSession && !isListening && !recognitionStarting) startListening() }, 180L)
+                interruptSpeechAndListen()
             } else startListening()
         } else {
             audioPermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -1950,9 +1948,43 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(message: String) {
-        val engine = textToSpeech ?: run { if (activeSession) scheduleFollowUpListen(700L); return }
         val chunks = splitForSpeech(message)
         if (chunks.isEmpty()) return
+        val cleaned = chunks.joinToString(". ")
+        val openAiKey = if (cloudNeuralTts && ::secureKeyStore.isInitialized)
+            secureKeyStore.readApiKey("OpenAI") else null
+        if (openAiKey.isNullOrBlank() || cleaned.length > 4000) {
+            speakAndroidChunks(chunks)
+            return
+        }
+        prepareSpeechSession()
+        speechSequence += 1L
+        val sequence = speechSequence
+        lifecycleScope.launch {
+            try {
+                val audio = aiBrain.synthesizeOpenAiSpeech(openAiKey, cleaned, voiceGender, ttsHindi)
+                if (sequence != speechSequence) return@launch
+                val file = withContext(Dispatchers.IO) {
+                    File(cacheDir, "sagar-ai-tts-$sequence.mp3").apply { writeBytes(audio) }
+                }
+                withContext(Dispatchers.Main) { startCloudTtsPlayback(file, sequence, chunks) }
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) {
+                    if (sequence == speechSequence) {
+                        statusText = "Cloud voice unavailable; using Android voice."
+                        startAndroidSpeech(chunks, sequence)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun speakAndroidFallback(message: String) {
+        val chunks = splitForSpeech(message)
+        if (chunks.isNotEmpty()) speakAndroidChunks(chunks)
+    }
+
+    private fun prepareSpeechSession() {
         sessionHandler.removeCallbacks(followUpRunnable)
         sessionHandler.removeCallbacks(storyStopListenRunnable)
         if (isListening || recognitionStarting) {
@@ -1961,10 +1993,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         isListening = false
         recognitionStarting = false
         abandonRecognitionAudioFocus()
+        stopHandsFreeBargeInMonitor()
+        stopCloudTtsPlayer()
+        textToSpeech?.stop()
         isTtsSpeaking = true
         finalSpeechUtteranceId = ""
         try {
-            engine.setAudioAttributes(
+            textToSpeech?.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -1972,15 +2007,148 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             )
         } catch (_: Exception) { }
         requestRecognitionAudioFocus()
-        engine.stop()
+    }
+
+    private fun speakAndroidChunks(chunks: List<String>) {
+        prepareSpeechSession()
         speechSequence += 1L
-        val sequence = speechSequence
+        startAndroidSpeech(chunks, speechSequence)
+    }
+
+    private fun startAndroidSpeech(chunks: List<String>, sequence: Long) {
+        val engine = textToSpeech
+        if (engine == null) {
+            isTtsSpeaking = false
+            statusText = "Voice output is not ready. The reply remains visible on screen."
+            abandonRecognitionAudioFocus()
+            if (activeSession) scheduleFollowUpListen(600L)
+            return
+        }
+        isTtsSpeaking = true
+        finalSpeechUtteranceId = ""
+        engine.stop()
         chunks.forEachIndexed { index, chunk ->
             val utteranceId = "sagar-ai-$sequence-$index"
             if (index == chunks.lastIndex) finalSpeechUtteranceId = utteranceId
             engine.speak(chunk, if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
                 null, utteranceId)
         }
+    }
+
+    private fun startCloudTtsPlayback(file: File, sequence: Long, fallbackChunks: List<String>) {
+        if (sequence != speechSequence) { file.delete(); return }
+        try {
+            stopCloudTtsPlayer()
+            cloudTtsFile = file
+            val player = MediaPlayer()
+            cloudTtsPlayer = player
+            player.setOnPreparedListener {
+                if (sequence != speechSequence) {
+                    stopCloudTtsPlayer()
+                    return@setOnPreparedListener
+                }
+                isTtsSpeaking = true
+                it.start()
+                if (handsFreeBargeIn) startHandsFreeBargeInMonitor()
+            }
+            player.setOnCompletionListener {
+                stopCloudTtsPlayer()
+                isTtsSpeaking = false
+                abandonRecognitionAudioFocus()
+                if (storyText.isNotBlank()) storyStatus = "Story playback finished. You can continue speaking."
+                if (activeSession) { markSessionActivity(); scheduleFollowUpListen(400L) }
+            }
+            player.setOnErrorListener { _, _, _ ->
+                stopCloudTtsPlayer()
+                if (sequence == speechSequence) startAndroidSpeech(fallbackChunks, sequence)
+                true
+            }
+            player.setDataSource(file.absolutePath)
+            player.prepareAsync()
+        } catch (_: Exception) {
+            stopCloudTtsPlayer()
+            startAndroidSpeech(fallbackChunks, sequence)
+        }
+    }
+
+    private fun stopCloudTtsPlayer() {
+        try { cloudTtsPlayer?.setOnCompletionListener(null); cloudTtsPlayer?.setOnErrorListener(null); cloudTtsPlayer?.stop() } catch (_: Exception) { }
+        try { cloudTtsPlayer?.release() } catch (_: Exception) { }
+        cloudTtsPlayer = null
+        try { cloudTtsFile?.delete() } catch (_: Exception) { }
+        cloudTtsFile = null
+    }
+
+    private fun interruptSpeechAndListen() {
+        speechSequence += 1L
+        stopHandsFreeBargeInMonitor()
+        stopCloudTtsPlayer()
+        try { textToSpeech?.stop() } catch (_: Exception) { }
+        isTtsSpeaking = false
+        finalSpeechUtteranceId = ""
+        abandonRecognitionAudioFocus()
+        sessionHandler.postDelayed({
+            if (activeSession && !isListening && !recognitionStarting) startListening()
+        }, 180L)
+    }
+
+    private fun startHandsFreeBargeInMonitor() {
+        if (!handsFreeBargeIn || !isTtsSpeaking || bargeInMonitoring ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        val sampleRate = 16000
+        val minBuffer = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        if (minBuffer <= 0) return
+        val recorder = try {
+            AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, sampleRate,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuffer, 4096))
+        } catch (_: Exception) { return }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) { recorder.release(); return }
+        bargeInRecorder = recorder
+        try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                bargeInEchoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+            }
+            if (NoiseSuppressor.isAvailable()) {
+                bargeInNoiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+            }
+            recorder.startRecording()
+            bargeInMonitoring = true
+            bargeInThread = Thread {
+                val buffer = ShortArray(1024)
+                var voicedWindows = 0
+                while (bargeInMonitoring && isTtsSpeaking) {
+                    val count = try { recorder.read(buffer, 0, buffer.size) } catch (_: Exception) { -1 }
+                    if (count <= 0) break
+                    var energy = 0.0
+                    for (i in 0 until count) {
+                        val value = buffer[i].toDouble()
+                        energy += value * value
+                    }
+                    val rms = kotlin.math.sqrt(energy / count)
+                    if (rms > 2100.0) voicedWindows++ else voicedWindows = maxOf(0, voicedWindows - 1)
+                    if (voicedWindows >= 5) {
+                        sessionHandler.post {
+                            if (handsFreeBargeIn && isTtsSpeaking) interruptSpeechAndListen()
+                        }
+                        break
+                    }
+                }
+            }.apply { name = "SagarAiVoiceActivity"; isDaemon = true; start() }
+        } catch (_: Exception) {
+            stopHandsFreeBargeInMonitor()
+        }
+    }
+
+    private fun stopHandsFreeBargeInMonitor() {
+        bargeInMonitoring = false
+        try { bargeInRecorder?.stop() } catch (_: Exception) { }
+        try { bargeInRecorder?.release() } catch (_: Exception) { }
+        bargeInRecorder = null
+        try { bargeInEchoCanceler?.release() } catch (_: Exception) { }
+        bargeInEchoCanceler = null
+        try { bargeInNoiseSuppressor?.release() } catch (_: Exception) { }
+        bargeInNoiseSuppressor = null
+        bargeInThread = null
     }
 
     private fun splitForSpeech(message: String): List<String> {
@@ -2054,12 +2222,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             applyTtsPreferences()
             textToSpeech?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
-                    runOnUiThread { isTtsSpeaking = true }
+                    runOnUiThread {
+                        isTtsSpeaking = true
+                        if (handsFreeBargeIn) startHandsFreeBargeInMonitor()
+                    }
                 }
                 override fun onDone(utteranceId: String?) {
                     runOnUiThread {
                         if (utteranceId == finalSpeechUtteranceId) {
                             isTtsSpeaking = false
+                            stopHandsFreeBargeInMonitor()
                             abandonRecognitionAudioFocus()
                             if (storyText.isNotBlank()) storyStatus = "Story playback finished. You can continue speaking."
                             if (activeSession) { markSessionActivity(); scheduleFollowUpListen(400L) }
@@ -2070,6 +2242,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     runOnUiThread {
                         if (utteranceId == finalSpeechUtteranceId) {
                             isTtsSpeaking = false
+                            stopHandsFreeBargeInMonitor()
                             abandonRecognitionAudioFocus()
                             if (storyText.isNotBlank()) storyStatus = "TTS playback failed · story text is visible; retry voice."
                             if (activeSession) scheduleFollowUpListen(500L)
@@ -2085,6 +2258,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         recognitionStarting = false
         isListening = false
         isTtsSpeaking = false
+        stopHandsFreeBargeInMonitor()
+        stopCloudTtsPlayer()
         abandonRecognitionAudioFocus()
         speechRecognizer?.destroy()
         speechRecognizer = null
