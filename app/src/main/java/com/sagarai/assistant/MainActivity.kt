@@ -1294,18 +1294,25 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         lifecycleScope.launch {
             statusText = "Thinking with $selectedProvider…"
             try {
-                val proposed = aiBrain.ask(provider, apiKey.orEmpty(), transcript, voiceConversationHistory.takeLast(20))
+                val proposed = aiBrain.ask(provider, apiKey.orEmpty(), transcript, voiceConversationHistory.takeLast(20), voiceMemorySummary)
                 val command = if (proposed.action == "call_number" && !isExplicitPositiveCallRequest(transcript)) {
                     AssistantCommand("Samajh gaya — aap call nahi karna chahte. Main video play karne wali baat par dhyan deta hoon.", "none")
                 } else proposed
                 jsonLog = command.toJson().toString(2)
                 voiceConversationHistory = (voiceConversationHistory + (transcript to command.reply)).takeLast(20)
                 saveConversationHistory("voice_conversation_history", voiceConversationHistory)
+                voiceExchangeCount++
+                localState.edit().putInt("voice_exchange_count", voiceExchangeCount).apply()
+                maybeRefreshMemorySummary(true, provider, apiKey.orEmpty(), voiceConversationHistory)
                 speak(command.reply)
                 executeAndroidAction(command)
             } catch (error: Exception) {
-                statusText = "AI error: " + (error.localizedMessage ?: "Request failed")
-                jsonLog = JSONObject().put("error", error.localizedMessage ?: "Unknown error").toString(2)
+                val detail = error.localizedMessage ?: "Request failed"
+                if (isMissingApiKeyError(detail)) promptForApiKey(selectedProvider)
+                else {
+                    statusText = "AI error: $detail"
+                    jsonLog = JSONObject().put("error", detail).toString(2)
+                }
             } finally {
                 resumeJarvisWakeServiceAfterCommand()
                 if (activeSession && !isListening && textToSpeech?.isSpeaking != true) scheduleFollowUpListen(500L)
@@ -1559,6 +1566,52 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         localState.edit().putString("chat_history", rows.toString()).apply()
     }
 
+    private fun isMissingApiKeyError(message: String): Boolean {
+        val value = message.lowercase(Locale.ROOT)
+        return value.contains("api key is missing") || value.contains("api key missing") ||
+            value.contains("add your") && value.contains("api key") ||
+            value.contains("save a") && value.contains("api key")
+    }
+
+    private fun promptForApiKey(provider: String) {
+        apiKeyPromptProvider = provider
+        showApiKeyPrompt = true
+        statusText = "$provider API key is missing. Open Settings to add it."
+        jsonLog = JSONObject().put("error", "API key is missing. Open Settings to add it.")
+            .put("provider", provider).put("recovery", "Open Settings and save the encrypted key.").toString(2)
+        // Speak this locally; missing credentials must not depend on cloud TTS.
+        speakAndroidFallback("Aapki $provider API key missing hai. Settings kholkar key save kar dijiye.")
+    }
+
+    private fun maybeRefreshMemorySummary(
+        voice: Boolean, provider: AiProvider, apiKey: String, history: List<Pair<String, String>>
+    ) {
+        val count = if (voice) voiceExchangeCount else chatExchangeCount
+        val last = if (voice) lastVoiceSummaryCount else lastChatSummaryCount
+        if (count - last < 5 || apiKey.isBlank()) return
+        val previous = if (voice) voiceMemorySummary else chatMemorySummary
+        lifecycleScope.launch {
+            try {
+                val summary = aiBrain.summarizeMemory(provider, apiKey, previous, history).trim().take(900)
+                if (summary.isNotBlank()) {
+                    if (voice) {
+                        voiceMemorySummary = summary
+                        lastVoiceSummaryCount = count
+                        localState.edit().putString("voice_memory_summary", summary)
+                            .putInt("voice_summary_count", count).apply()
+                    } else {
+                        chatMemorySummary = summary
+                        lastChatSummaryCount = count
+                        localState.edit().putString("chat_memory_summary", summary)
+                            .putInt("chat_summary_count", count).apply()
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep the previous compact summary; the rolling 20-turn transcript remains available.
+            }
+        }
+    }
+
     private fun sendChatMessage() {
         val question = chatQuestion.trim()
         if (question.isBlank() || isChatBusy) return
@@ -1573,7 +1626,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             return
         }
         val apiKey = secureKeyStore.readApiKey(selectedProvider)
-        if (apiKey.isNullOrBlank()) { chatStatus = "Add your $selectedProvider API key in Settings first."; return }
+        if (apiKey.isNullOrBlank()) { promptForApiKey(selectedProvider); chatStatus = "API key required. Open Settings to add it."; return }
         val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
         val previous = chatHistory
         chatQuestion = ""
@@ -1581,14 +1634,19 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         chatStatus = "Sagar-AI is thinking…"
         lifecycleScope.launch {
             try {
-                val answer = aiBrain.askConversation(provider, apiKey, previous, question)
+                val answer = aiBrain.askConversation(provider, apiKey, previous, question, chatMemorySummary)
                 chatHistory = (previous + (question to answer)).takeLast(20)
                 saveChatHistory()
+                chatExchangeCount++
+                localState.edit().putInt("chat_exchange_count", chatExchangeCount).apply()
+                maybeRefreshMemorySummary(false, provider, apiKey, chatHistory)
                 chatStatus = "Reply ready."
                 speak(answer)
             } catch (error: Exception) {
                 chatQuestion = question
-                chatStatus = "Chat failed: ${error.localizedMessage ?: "Request failed"}"
+                val detail = error.localizedMessage ?: "Request failed"
+                if (isMissingApiKeyError(detail)) promptForApiKey(selectedProvider)
+                chatStatus = "Chat failed: $detail"
             } finally { isChatBusy = false }
         }
     }
