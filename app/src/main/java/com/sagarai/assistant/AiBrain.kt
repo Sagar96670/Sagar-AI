@@ -195,7 +195,7 @@ class AiBrain {
             AiProvider.OPENAI -> {
                 val request = Request.Builder().url(OPENAI_RESPONSES_URL)
                     .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
-                    .post(JSONObject().put("model", OPENAI_FRONTIER_MODEL)
+                    .post(JSONObject().put("model", OPENAI_DEFAULT_MODEL)
                         .put("instructions", "Return only a concise factual memory summary. Do not invent details.")
                         .put("input", prompt).put("store", false).toString().toRequestBody(JSON_MEDIA_TYPE)).build()
                 extractOpenAiOutputText(JSONObject(execute(request, longRequestClient))).take(900)
@@ -203,7 +203,7 @@ class AiBrain {
             AiProvider.GEMINI -> {
                 val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
                     .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
-                    .post(JSONObject().put("model", GEMINI_MODEL).put("store", false).put("input", prompt)
+                    .post(JSONObject().put("model", GEMINI_DEFAULT_MODEL).put("store", false).put("input", prompt)
                         .toString().toRequestBody(JSON_MEDIA_TYPE)).build()
                 extractGeminiOutputText(JSONObject(execute(request, longRequestClient))).take(900)
             }
@@ -289,7 +289,7 @@ class AiBrain {
         val request = Request.Builder().url(OPENAI_RESPONSES_URL)
             .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-        val response = JSONObject(execute(request, longRequestClient))
+        val response = JSONObject(execute(request, longRequestClient, "OpenAI", model))
         val output = response.optJSONArray("output") ?: throw IOException("OpenAI response contained no output.")
         for (i in 0 until output.length()) {
             val item = output.optJSONObject(i) ?: continue
@@ -334,7 +334,8 @@ class AiBrain {
             try { return askGeminiModel(apiKey, transcript, model, history, memorySummary) }
             catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                // One bounded attempt per model; no fixed sleep/retry delay.
+                lastError = error
+                if (error !is AiRequestException || error.statusCode !in listOf(400, 404, 422)) throw error
             }
         }
         throw IOException("Gemini is unavailable or rejected the request. Check the API key, model access, quota, and network, then retry.")
@@ -388,7 +389,7 @@ class AiBrain {
         val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
             .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-        val response = JSONObject(execute(request))
+        val response = JSONObject(execute(request, client, "Gemini", model))
         val steps = response.optJSONArray("steps")
         if (steps != null) {
             for (i in 0 until steps.length()) {
