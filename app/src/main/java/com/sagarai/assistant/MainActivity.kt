@@ -264,7 +264,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         voiceSpeed = localState.getFloat("tts_voice_speed", 0.94f).coerceIn(0.85f, 1.05f)
         voicePitch = localState.getFloat("tts_voice_pitch", 0.98f).coerceIn(0.90f, 1.10f)
         voiceGender = localState.getString("tts_voice_gender", "female") ?: "female"
-        reviewBeforeSend = localState.getBoolean("review_before_send", true)
+        reviewBeforeSend = localState.getBoolean("review_before_send", false)
         cloudNeuralTts = localState.getBoolean("cloud_neural_tts", true)
         handsFreeBargeIn = localState.getBoolean("hands_free_barge_in", false)
         chatMemorySummary = localState.getString("chat_memory_summary", "").orEmpty()
@@ -306,9 +306,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         abandonRecognitionAudioFocus()
                         if (activeSession) {
                             val retryDelay = when (error) {
-                                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 400L
-                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_CLIENT -> 900L
-                                else -> 1200L
+                                SpeechRecognizer.ERROR_NO_MATCH -> 1400L
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 1800L
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_CLIENT -> 2400L
+                                else -> 2000L
                             }
                             scheduleFollowUpListen(retryDelay)
                         } else if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
@@ -700,6 +701,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             Column(Modifier.padding(16.dp)) {
                                 Text("CONVERSATIONAL CHAT", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
                                 Text("Ask anything naturally. Chat replies never execute phone actions.", color = Color(0xFF9DB7CC), fontSize = 11.sp)
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = { startActivity(Intent(this@MainActivity, BuilderActivity::class.java)) },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("✦  AI WEBSITE & APP BUILDER · LIVE PREVIEW") }
                                 Spacer(Modifier.height(8.dp))
                                 chatHistory.takeLast(6).forEach { (question, answer) ->
                                     Text("You: $question", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
