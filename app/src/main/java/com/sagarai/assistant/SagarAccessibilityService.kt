@@ -206,9 +206,10 @@ class SagarAccessibilityService : AccessibilityService() {
                 .any { lower.contains(it) }
             val videoEvidence = lower.contains("views") || lower.contains("view") ||
                 lower.contains("ago") || Regex("\\d{1,2}:\\d{2}").containsMatchIn(label) || songLike
-            if (label.length >= 8 && !blocked && !blockedAncestor && (queryMatch || songLike || videoEvidence)) {
-                val score = (if (queryMatch) 1000 + matchedTokens * 100 else 0) +
-                    (if (songLike) 1200 else 0) +
+            if (label.length >= 8 && !blocked && !blockedAncestor && queryMatch) {
+                // Never auto-tap a merely "song-like" result when it does not match the spoken title.
+                val score = 1000 + matchedTokens * 100 +
+                    (if (songLike) 80 else 0) +
                     (if (Regex("\\d{1,2}:\\d{2}").containsMatchIn(label)) 35 else 0) +
                     (if (lower.contains("views") || lower.contains("view")) 20 else 0) +
                     label.length.coerceAtMost(60)
