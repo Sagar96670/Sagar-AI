@@ -1688,9 +1688,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun isBuilderRequest(text: String): Boolean =
-        Regex("(?i)\\b(?:website|web\\s*site|webpage|web\\s*page|portfolio|landing\\s*page|todo\\s*app|calculator\\s*app|app\\s*prototype|builder\\s*mode|html\\s*app)\\b|" +
-            "\\b(?:website|site|app|page)\\b.{0,28}\\b(?:banao|banana|banani|create|build|make)\\b|" +
-            "\\b(?:banao|banana|banani|create|build|make)\\b.{0,28}\\b(?:website|site|app|page)\\b")
+        Regex("(?i)\\b(?:builder\\s*mode|app\\s*prototype|html\\s*app)\\b|" +
+            "\\b(?:create|build|make|design|banao|banana|banani)\\b.{0,40}\\b(?:website|web\\s*site|webpage|web\\s*page|portfolio|landing\\s*page|todo\\s*app|calculator\\s*app|app|site|page)\\b|" +
+            "\\b(?:website|web\\s*site|webpage|web\\s*page|portfolio|landing\\s*page|todo\\s*app|calculator\\s*app|app|site|page)\\b.{0,40}\\b(?:banao|banana|banani|create|build|make|design)\\b")
             .containsMatchIn(text)
 
     private fun isNewBuilderProjectRequest(text: String): Boolean =
