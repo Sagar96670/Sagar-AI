@@ -463,7 +463,8 @@ class AiBrain {
                     lastError = error
                     val code = (error as? AiRequestException)?.statusCode
                     val lower = error.message.orEmpty().lowercase(Locale.ROOT)
-                    val daily = code == 429 && listOf("per_day", "per day", "requestsperday", "daily quota", "daily limit", "billing", "quota exhausted", "limit: 0").any { lower.contains(it) }
+                    val daily = code == 429 && listOf("per_day", "per day", "perday", "requestsperday", "requests_per_day",
+                        "daily quota", "daily limit", "billing quota", "billing limit", "quota exhausted", "limit: 0").any { lower.contains(it) }
                     val retryable = code == 429 && !daily || code in listOf(500, 502, 503, 504)
                     val nextModel = code in listOf(400, 404, 422, 429, 500, 502, 503, 504)
                     if (retryable && attempt == 0) {
@@ -737,8 +738,24 @@ class AiBrain {
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val detail = try {
-                    JSONObject(body).optJSONObject("error")?.optString("message")
-                        ?: JSONObject(body).optString("message")
+                    val root = JSONObject(body)
+                    val err = root.optJSONObject("error")
+                    buildString {
+                        append(err?.optString("message").orEmpty().ifBlank { root.optString("message") })
+                        val details = err?.optJSONArray("details")
+                        if (details != null) for (i in 0 until details.length()) {
+                            val item = details.optJSONObject(i) ?: continue
+                            val fields = mutableListOf(item.optString("reason"), item.optString("quotaMetric"), item.optString("quotaId"))
+                            val violations = item.optJSONArray("violations")
+                            if (violations != null) for (j in 0 until violations.length()) {
+                                val violation = violations.optJSONObject(j) ?: continue
+                                fields += violation.optString("quotaMetric")
+                                fields += violation.optString("quotaId")
+                            }
+                            val clean = fields.filter { it.isNotBlank() }.distinct()
+                            if (clean.isNotEmpty()) append(" [").append(clean.joinToString(" · ")).append("]")
+                        }
+                    }
                 } catch (_: Exception) {
                     null
                 }
