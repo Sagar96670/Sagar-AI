@@ -26,16 +26,17 @@ class SecureKeyStore(context: Context) {
     fun hasApiKey(provider: String): Boolean = !readApiKey(provider).isNullOrBlank()
 
     fun saveApiKey(provider: String, apiKey: String) {
-        require(apiKey.isNotBlank()) { "API key cannot be empty" }
+        val normalizedKey = apiKey.trim()
+        require(normalizedKey.isNotBlank()) { "API key cannot be empty" }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-        val encrypted = cipher.doFinal(apiKey.toByteArray(Charsets.UTF_8))
+        val encrypted = cipher.doFinal(normalizedKey.toByteArray(Charsets.UTF_8))
         val packed = cipher.iv + encrypted
         val saved = preferences.edit()
             .putString(keyName(provider), Base64.encodeToString(packed, Base64.NO_WRAP))
             .commit()
         check(saved) { "Android could not persist the encrypted API key. Check device storage and retry." }
-        check(readApiKey(provider) == apiKey) {
+        check(readApiKey(provider) == normalizedKey) {
             preferences.edit().remove(keyName(provider)).commit()
             "API key was written but could not be verified after encryption. Please save it again."
         }
@@ -43,6 +44,7 @@ class SecureKeyStore(context: Context) {
 
     fun readApiKey(provider: String): String? {
         val encoded = preferences.getString(keyName(provider), null) ?: return null
+        if (encoded.isBlank()) return null
         return try {
             val packed = Base64.decode(encoded, Base64.NO_WRAP)
             require(packed.size > IV_LENGTH)
