@@ -350,7 +350,7 @@ class AiBrain {
                 "\\b(?:call|phone|dial|lagao|lagana)\\b.{0,45}\\b(?:mat|nahi|nahin|don't|dont|do not|never)\\b"
         ).containsMatchIn(transcript)
         val explicitPositiveCall = Regex(
-            "(?i)^\\s*(?:please\\s+)?(?:call|phone|dial)\\s+(?:\\+?\\d|[\\p{L}])|" +
+            "(?i)^\\s*(?:please\\s+)?(?:call|phone|dial)\\s+(?:\\+?\\d|(?!(?:is|was|means|about|when|what|why|how|not|nahi|nahin|mat|me|you|it|this|that|someone|anyone|later|back|to)\\b)[\\p{L}][\\p{L}\\x27-]+)|" +
                 "\\b[\\p{L}][\\p{L}\\s'-]{0,35}\\s+ko\\s+(?:call|phone)\\s+(?:karo|kar do|lagao)\\b|" +
                 "\\b(?:call|phone|dial)\\s+(?:karo|kar do|lagao)\\s+[\\p{L}\\d]"
         ).containsMatchIn(transcript)
