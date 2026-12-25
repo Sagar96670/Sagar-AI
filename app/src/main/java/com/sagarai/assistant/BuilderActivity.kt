@@ -85,6 +85,12 @@ class BuilderActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         keyStore = SecureKeyStore(this)
         loadLatestProject()
+        val incomingPrompt = intent.getStringExtra(EXTRA_PROMPT).orEmpty()
+        val startNew = intent.getBooleanExtra(EXTRA_NEW_PROJECT, false)
+        if (incomingPrompt.isNotBlank()) {
+            if (startNew) startNewProject()
+            prompt = incomingPrompt
+        }
         setContent {
             MaterialTheme {
                 val context = LocalContext.current
@@ -241,6 +247,7 @@ class BuilderActivity : ComponentActivity() {
                 }
             }
         }
+        if (incomingPrompt.isNotBlank()) window.decorView.post { generateOrEdit() }
     }
 
     private fun generateOrEdit() {
@@ -376,6 +383,11 @@ class BuilderActivity : ComponentActivity() {
     private fun exportFileName(): String {
         val safe = projectName.trim().replace(Regex("[^A-Za-z0-9_-]+"), "-").trim('-').ifBlank { "sagar-ai-project" }
         return "$safe.html"
+    }
+
+    companion object {
+        const val EXTRA_PROMPT = "com.sagarai.assistant.builder.PROMPT"
+        const val EXTRA_NEW_PROJECT = "com.sagarai.assistant.builder.NEW_PROJECT"
     }
 
     private fun formatTime(timestamp: Long): String =
