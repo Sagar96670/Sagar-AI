@@ -20,10 +20,10 @@ class SecureKeyStore(context: Context) {
     fun getProvider(): String = preferences.getString("provider", "OpenAI") ?: "OpenAI"
 
     fun saveProvider(provider: String) {
-        preferences.edit().putString("provider", provider).apply()
+        preferences.edit().putString("provider", provider).commit()
     }
 
-    fun hasApiKey(provider: String): Boolean = !preferences.getString(keyName(provider), null).isNullOrBlank()
+    fun hasApiKey(provider: String): Boolean = !readApiKey(provider).isNullOrBlank()
 
     fun saveApiKey(provider: String, apiKey: String) {
         require(apiKey.isNotBlank()) { "API key cannot be empty" }
@@ -31,9 +31,14 @@ class SecureKeyStore(context: Context) {
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
         val encrypted = cipher.doFinal(apiKey.toByteArray(Charsets.UTF_8))
         val packed = cipher.iv + encrypted
-        preferences.edit()
+        val saved = preferences.edit()
             .putString(keyName(provider), Base64.encodeToString(packed, Base64.NO_WRAP))
-            .apply()
+            .commit()
+        check(saved) { "Android could not persist the encrypted API key. Check device storage and retry." }
+        check(readApiKey(provider) == apiKey) {
+            preferences.edit().remove(keyName(provider)).commit()
+            "API key was written but could not be verified after encryption. Please save it again."
+        }
     }
 
     fun readApiKey(provider: String): String? {
@@ -52,7 +57,7 @@ class SecureKeyStore(context: Context) {
     }
 
     fun clearApiKey(provider: String) {
-        preferences.edit().remove(keyName(provider)).apply()
+        preferences.edit().remove(keyName(provider)).commit()
     }
 
     private fun keyName(provider: String): String =
