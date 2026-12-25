@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var bargeInNoiseSuppressor: NoiseSuppressor? = null
     private var statusText by mutableStateOf("Sagar-AI systems ready")
     private var jsonLog by mutableStateOf("{ }")
+    private var showQuotaActions by mutableStateOf(false)
     private var isListening by mutableStateOf(false)
     private var recognitionStarting = false
     private var isTtsSpeaking = false
@@ -1079,12 +1080,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             shape = RoundedCornerShape(12.dp),
                             color = Color(0xFF020A12)
                         ) {
-                            Text(
-                                jsonLog,
-                                modifier = Modifier.padding(14.dp),
-                                color = Color(0xFF9FE7C2),
-                                fontSize = 12.sp
-                            )
+                            Column(Modifier.padding(14.dp)) {
+                                Text(jsonLog, color = Color(0xFF9FE7C2), fontSize = 12.sp)
+                                if (showQuotaActions) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Button(onClick = { showSettings = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("OPEN SETTINGS / SWITCH PROVIDER")
+                                    }
+                                }
+                            }
                         }
                         Spacer(Modifier.height(20.dp))
                     }
@@ -1342,13 +1346,26 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val apiKey = secureKeyStore.readApiKey(selectedProvider)?.trim()
         val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
         val requestModel = if (provider == AiProvider.GEMINI) geminiModel else openAiModel
+        showQuotaActions = false
         jsonLog = JSONObject().put("status", "loading").put("message", "Soch raha hoon...")
             .put("provider", selectedProvider).put("model", requestModel)
             .put("key_present", !apiKey.isNullOrBlank()).toString(2)
         lifecycleScope.launch {
             statusText = "Soch raha hoon..."
             try {
-                val proposed = aiBrain.ask(provider, apiKey.orEmpty(), transcript, voiceConversationHistory.takeLast(20), voiceMemorySummary, if (provider == AiProvider.GEMINI) geminiModel else openAiModel)
+                val alternateKey = if (provider == AiProvider.GEMINI) secureKeyStore.readApiKey("OpenAI")?.trim().orEmpty() else ""
+                val proposed = try {
+                    aiBrain.ask(provider, apiKey.orEmpty(), transcript, voiceConversationHistory.takeLast(20), voiceMemorySummary,
+                        if (provider == AiProvider.GEMINI) geminiModel else openAiModel, fallbackOpenAiKey = alternateKey)
+                } catch (providerError: Exception) {
+                    val localLaunch = aiBrain.fallbackSimpleDeviceCommand(transcript)
+                    if (localLaunch != null && (providerError is AiRequestException && providerError.statusCode == 429 ||
+                            providerError is java.io.IOException && providerError !is AiRequestException)) {
+                        jsonLog = JSONObject().put("status", "local_fallback").put("reason", "AI provider unavailable")
+                            .put("action", localLaunch.action).put("query", localLaunch.query).toString(2)
+                        localLaunch
+                    } else throw providerError
+                }
                 val command = if (proposed.action == "call_number" && !isExplicitPositiveCallRequest(transcript)) {
                     AssistantCommand("Samajh gaya — aap call nahi karna chahte. Main video play karne wali baat par dhyan deta hoon.", "none")
                 } else proposed
@@ -1675,16 +1692,21 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val apiError = error as? AiRequestException
         val statusCode = apiError?.statusCode ?: 0
         val rawDetail = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
-        val detail = if (apiError?.statusCode in listOf(400, 404, 422))
-            "$rawDetail. Change model in Settings and retry." else rawDetail
-        jsonLog = JSONObject()
-            .put("status_code", statusCode)
-            .put("provider", apiError?.providerName ?: provider)
-            .put("model", apiError?.modelName ?: model)
-            .put("message", detail)
-            .toString(2)
-        statusText = "AI error: $detail"
-        if (speakNotice) speak("AI request failed for $provider. Please check the action log for details.")
+        val is429 = statusCode == 429
+        val lower = rawDetail.lowercase(Locale.ROOT)
+        val daily = listOf("per_day", "per day", "requestsperday", "daily quota", "daily limit", "billing", "quota exhausted", "limit: 0").any { lower.contains(it) }
+        val detail = when {
+            is429 && daily -> "Gemini ki daily quota/billing limit khatam ho gayi hai. Billing ya quota reset hone tak OpenAI provider switch karein."
+            is429 -> "Gemini par temporary RPM/rate-limit burst hai. Thodi der baad retry karein; available models aur saved OpenAI key par failover bhi try kiya gaya."
+            statusCode in listOf(400, 404, 422) -> rawDetail + ". Settings mein model check karke retry karein."
+            else -> rawDetail.replace(Regex("https?://\\S+"), "[provider URL hidden]")
+        }
+        showQuotaActions = is429
+        jsonLog = JSONObject().put("status_code", statusCode)
+            .put("provider", apiError?.providerName ?: provider).put("model", apiError?.modelName ?: model)
+            .put("message", rawDetail).put("user_message", detail).toString(2)
+        statusText = detail
+        if (speakNotice) speak(if (is429) detail else "AI request mein problem hui. Details action log mein hain.")
     }
 
     private fun isBuilderRequest(text: String): Boolean =
