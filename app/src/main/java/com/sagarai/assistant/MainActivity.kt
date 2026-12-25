@@ -1314,6 +1314,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (handleWakeWordRename(transcript)) return
         if (isWakeWordSuggestionRequest(transcript)) { suggestAndSaveWakeWord(); return }
         if (isStoryStopRequest(transcript)) { stopStoryPlayback(); return }
+        if (isBuilderRequest(transcript)) { openBuilderForPrompt(transcript); return }
         if (storyText.isNotBlank()) { statusText = "Story is playing. Say Ruko to stop."; scheduleStoryStopListening(); return }
         if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, main sleeping mode mein ja raha hoon."); return }
         if (isStoryRequest(transcript)) { generateAndTellStory(transcript); return }
@@ -1686,9 +1687,34 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (speakNotice) speak("AI request failed for $provider. Please check the action log for details.")
     }
 
+    private fun isBuilderRequest(text: String): Boolean =
+        Regex("(?i)\\b(?:website|web\\s*site|webpage|web\\s*page|portfolio|landing\\s*page|todo\\s*app|calculator\\s*app|app\\s*prototype|builder\\s*mode|html\\s*app)\\b|" +
+            "\\b(?:website|site|app|page)\\b.{0,28}\\b(?:banao|banana|banani|create|build|make)\\b|" +
+            "\\b(?:banao|banana|banani|create|build|make)\\b.{0,28}\\b(?:website|site|app|page)\\b")
+            .containsMatchIn(text)
+
+    private fun isNewBuilderProjectRequest(text: String): Boolean =
+        Regex("(?i)\\b(?:banao|banana|create|build|make|new|start)\\b").containsMatchIn(text)
+
+    private fun openBuilderForPrompt(text: String) {
+        val intent = Intent(this, BuilderActivity::class.java)
+            .putExtra(BuilderActivity.EXTRA_PROMPT, text)
+            .putExtra(BuilderActivity.EXTRA_NEW_PROJECT, isNewBuilderProjectRequest(text))
+        startActivity(intent)
+        statusText = "Builder Mode opened. Generating your project."
+        speak("Builder mode khol raha hoon. Aapka project banana shuru karta hoon.")
+    }
+
     private fun sendChatMessage() {
         val question = chatQuestion.trim()
         if (question.isBlank() || isChatBusy) return
+        if (isBuilderRequest(question)) {
+            chatQuestion = ""
+            chatHistory = (chatHistory + (question to "Opening AI Builder and generating your project…")).takeLast(20)
+            saveChatHistory()
+            openBuilderForPrompt(question)
+            return
+        }
         if (handleWakeWordRename(question)) { chatHistory = (chatHistory + (question to "Wake word updated to $wakeWord.")).takeLast(20); saveChatHistory(); return }
         if (isWakeWordSuggestionRequest(question)) { suggestAndSaveWakeWord(); chatHistory = (chatHistory + (question to "You can call me $wakeWord.")).takeLast(20); saveChatHistory(); return }
         if (isStoryStopRequest(question)) { stopStoryPlayback(); chatHistory = (chatHistory + (question to "Story playback stopped.")).takeLast(20); saveChatHistory(); return }
