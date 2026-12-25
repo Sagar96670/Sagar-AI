@@ -56,8 +56,7 @@ class AiBrain {
                     require(apiKey.isNotBlank()) { "API key is missing. Open Settings to add it." }
                     askOpenAi(apiKey, transcript, history)
                 }
-                AiProvider.GEMINI -> if (apiKey.isBlank()) localRuleBasedFallback(transcript)
-                    else askGemini(apiKey, transcript, history)
+                AiProvider.GEMINI -> { require(apiKey.isNotBlank()) { "Gemini API key is missing. Open Settings to add it." }; askGemini(apiKey, transcript, history) }
             }
         }
 
@@ -120,6 +119,16 @@ class AiBrain {
             }
         }
         return text.toString().trim().ifBlank { throw IOException("OpenAI returned no text answer.") }
+    }
+
+    /** Conservative STT cleanup: normalize spacing and a few high-confidence product/action spellings without rewriting names or negation. */
+    fun normalizeTranscript(raw: String): String {
+        var value = raw.trim().replace(Regex("\\s+"), " ")
+        value = value.replace(Regex("(?i)\\byoo?\\s*tube\\b"), "YouTube")
+            .replace(Regex("(?i)\\byou\\s*tube\\b"), "YouTube")
+            .replace(Regex("(?i)\\bwi[ -]?fi\\b"), "Wi-Fi")
+            .replace(Regex("(?i)\\bwhats?app\\b"), "WhatsApp")
+        return value
     }
 
     /** Attempts Gemini image editing; unsupported key/model access is reported to the UI. */
@@ -248,7 +257,7 @@ class AiBrain {
                 // One bounded attempt per model; no fixed sleep/retry delay.
             }
         }
-        return localRuleBasedFallback(transcript)
+        throw IOException("Gemini is unavailable or rejected the request. Check the API key, model access, quota, and network, then retry.")
     }
 
     private fun askGeminiModel(apiKey: String, transcript: String, model: String, history: List<Pair<String, String>>): AssistantCommand {
