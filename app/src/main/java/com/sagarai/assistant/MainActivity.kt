@@ -133,6 +133,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var pendingWakeEnable = false
     private var showSettings by mutableStateOf(false)
     private var selectedProvider by mutableStateOf("OpenAI")
+    private var openAiModel by mutableStateOf("gpt-4.1-mini")
+    private var geminiModel by mutableStateOf("gemini-2.5-flash")
     private var apiKeyInput by mutableStateOf("")
     private var settingsMessage by mutableStateOf("")
     private var pendingTorchCommand: AssistantCommand? = null
@@ -256,6 +258,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         secureKeyStore = SecureKeyStore(this)
         actionDispatcher = ActionDispatcher(this)
         selectedProvider = secureKeyStore.getProvider()
+        openAiModel = localState.getString("openai_model", "gpt-4.1-mini") ?: "gpt-4.1-mini"
+        geminiModel = localState.getString("gemini_model", "gemini-2.5-flash") ?: "gemini-2.5-flash"
         busyMode = localState.getBoolean("busy_mode", false)
         voiceSpeed = localState.getFloat("tts_voice_speed", 0.94f).coerceIn(0.85f, 1.05f)
         voicePitch = localState.getFloat("tts_voice_pitch", 0.98f).coerceIn(0.90f, 1.10f)
@@ -823,6 +827,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                         }
                                     }
                                     Spacer(Modifier.height(14.dp))
+                                    Text("MODEL · $selectedProvider", color = Color(0xFF54D6FF), fontWeight = FontWeight.Bold)
+                                    OutlinedTextField(
+                                        value = if (selectedProvider == "Gemini") geminiModel else openAiModel,
+                                        onValueChange = { value ->
+                                            if (selectedProvider == "Gemini") {
+                                                geminiModel = value.trim()
+                                                localState.edit().putString("gemini_model", geminiModel).apply()
+                                            } else {
+                                                openAiModel = value.trim()
+                                                localState.edit().putString("openai_model", openAiModel).apply()
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        label = { Text("Model ID") },
+                                        supportingText = { Text("OpenAI: gpt-4.1-mini · Gemini: gemini-2.5-flash. Unsupported models fall back when possible.") }
+                                    )
+                                    Spacer(Modifier.height(12.dp))
                                     Text("API KEY", color = Color.White, fontWeight = FontWeight.Bold)
                                     Spacer(Modifier.height(6.dp))
                                     OutlinedTextField(
@@ -1298,12 +1320,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             } else executeAndroidAction(AssistantCommand("Checking the clarified contact.", "call_number", query = cleanName))
             return
         }
-        val apiKey = secureKeyStore.readApiKey(selectedProvider)
+        val apiKey = secureKeyStore.readApiKey(selectedProvider)?.trim()
         val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
+        val requestModel = if (provider == AiProvider.GEMINI) geminiModel else openAiModel
+        jsonLog = JSONObject().put("status", "loading").put("message", "Soch raha hoon...").toString(2)
         lifecycleScope.launch {
-            statusText = "Thinking with $selectedProvider…"
+            statusText = "Soch raha hoon..."
             try {
-                val proposed = aiBrain.ask(provider, apiKey.orEmpty(), transcript, voiceConversationHistory.takeLast(20), voiceMemorySummary)
+                val proposed = aiBrain.ask(provider, apiKey.orEmpty(), transcript, voiceConversationHistory.takeLast(20), voiceMemorySummary, if (provider == AiProvider.GEMINI) geminiModel else openAiModel)
                 val command = if (proposed.action == "call_number" && !isExplicitPositiveCallRequest(transcript)) {
                     AssistantCommand("Samajh gaya — aap call nahi karna chahte. Main video play karne wali baat par dhyan deta hoon.", "none")
                 } else proposed
@@ -1316,12 +1340,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 speak(command.reply)
                 executeAndroidAction(command)
             } catch (error: Exception) {
+                reportAiError(error, selectedProvider, requestModel, speakNotice = true)
                 val detail = error.localizedMessage ?: "Request failed"
                 if (isMissingApiKeyError(detail)) promptForApiKey(selectedProvider)
-                else {
-                    statusText = "AI error: $detail"
-                    jsonLog = JSONObject().put("error", detail).toString(2)
-                }
             } finally {
                 resumeJarvisWakeServiceAfterCommand()
                 if (activeSession && !isListening && textToSpeech?.isSpeaking != true) scheduleFollowUpListen(500L)
@@ -1629,6 +1650,20 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun reportAiError(error: Exception, provider: String, model: String, speakNotice: Boolean) {
+        val apiError = error as? AiRequestException
+        val statusCode = apiError?.statusCode ?: 0
+        val detail = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+        jsonLog = JSONObject()
+            .put("status_code", statusCode)
+            .put("provider", apiError?.providerName ?: provider)
+            .put("model", apiError?.modelName ?: model)
+            .put("message", detail)
+            .toString(2)
+        statusText = "AI error: $detail"
+        if (speakNotice) speak("AI request failed. $detail")
+    }
+
     private fun sendChatMessage() {
         val question = chatQuestion.trim()
         if (question.isBlank() || isChatBusy) return
@@ -1642,16 +1677,18 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             generateAndTellStory(question)
             return
         }
-        val apiKey = secureKeyStore.readApiKey(selectedProvider)
+        val apiKey = secureKeyStore.readApiKey(selectedProvider)?.trim()
         if (apiKey.isNullOrBlank()) { promptForApiKey(selectedProvider); chatStatus = "API key required. Open Settings to add it."; return }
         val provider = if (selectedProvider == "Gemini") AiProvider.GEMINI else AiProvider.OPENAI
+        val requestModel = if (provider == AiProvider.GEMINI) geminiModel else openAiModel
         val previous = chatHistory
         chatQuestion = ""
         isChatBusy = true
-        chatStatus = "Sagar-AI is thinking…"
+        jsonLog = JSONObject().put("status", "loading").put("message", "Soch raha hoon...").toString(2)
+        chatStatus = "Soch raha hoon..."
         lifecycleScope.launch {
             try {
-                val answer = aiBrain.askConversation(provider, apiKey, previous, question, chatMemorySummary)
+                val answer = aiBrain.askConversation(provider, apiKey, previous, question, chatMemorySummary, if (provider == AiProvider.GEMINI) geminiModel else openAiModel)
                 chatHistory = (previous + (question to answer)).takeLast(20)
                 saveChatHistory()
                 chatExchangeCount++
@@ -1664,6 +1701,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 val detail = error.localizedMessage ?: "Request failed"
                 if (isMissingApiKeyError(detail)) promptForApiKey(selectedProvider)
                 chatStatus = "Chat failed: $detail"
+                reportAiError(error, selectedProvider, requestModel, speakNotice = false)
             } finally { isChatBusy = false }
         }
     }
