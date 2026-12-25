@@ -637,14 +637,20 @@ class AiBrain {
     private fun cleanYouTubeQuery(raw: String): String {
         var value = raw.trim()
         val youtubeMatch = Regex("(?i)youtube|यूट्यूब").find(value)
-        if (youtubeMatch != null) value = value.substring(youtubeMatch.range.last + 1)
+        if (youtubeMatch != null) {
+            value = value.substring(youtubeMatch.range.last + 1)
+            value = value.replace(
+                Regex("(?i)^\\s*(?:(?:par|pe|please|plz|mujhe|main|zara|jara|ek)\\s+)*"),
+                ""
+            )
+            value = value.replace(
+                Regex("(?i)^\\s*(?:(?:play|search|open|opened|chalao|chala do|bajao|baja do|suno|sunao|dikhao)\\s+)+"),
+                ""
+            )
+            value = value.replace(Regex("(?i)^\\s*(?:video|song|music)\\s+"), "")
+        }
         value = value.replace(
-            Regex("(?i)^\\s*(?:(?:please|plz|mujhe|main|zara|jara|ek)\\s+)*(?:(?:play|search|open|opened|chalao|chala do|bajao|baja do|suno|sunao|dikhao)\\s+)+"),
-            ""
-        )
-        value = value.replace(Regex("(?i)^\\s*(?:video|song|music)\\s+"), "")
-        value = value.replace(
-            Regex("(?i)\\b(?:main|mujhe|zara|jara|ek|please|plz|karke|kar ke|karo|kar do|on|par|pe|ko|lagao|lagana|bol|raha|rahi|hun|hoon)\\b"),
+            Regex("(?i)\\b(?:please|plz|karke|kar ke|karo|kar do|lagao|lagana|bol|raha|rahi|hun|hoon)\\b"),
             " "
         ).replace(Regex("(?:खोलकर|खोल के|खोलो|चलाओ|चला दो|बजाओ|करो|मुझे|ज़रा|जरा|एक|मैं|में|पर|को)"), " ")
             .replace(Regex("\\s+"), " ").trim()
