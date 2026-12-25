@@ -14,6 +14,8 @@ import java.util.concurrent.TimeUnit
 
 enum class AiProvider { OPENAI, GEMINI }
 
+class AiRequestException(val statusCode: Int, val providerName: String, val modelName: String, message: String) : IOException(message)
+
 data class PhotoEditResult(val message: String, val imageBytes: ByteArray, val mimeType: String)
 
 data class AssistantCommand(
@@ -46,7 +48,7 @@ class AiBrain {
         .callTimeout(150, TimeUnit.SECONDS)
         .build()
 
-    suspend fun ask(provider: AiProvider, apiKey: String, transcript: String, history: List<Pair<String, String>> = emptyList(), memorySummary: String = ""): AssistantCommand =
+    suspend fun ask(provider: AiProvider, apiKey: String, transcript: String, history: List<Pair<String, String>> = emptyList(), memorySummary: String = "", model: String = ""): AssistantCommand =
         withContext(Dispatchers.IO) {
             require(transcript.isNotBlank()) { "I did not receive a voice transcript." }
             val localCommand = matchLocalIntent(transcript)
@@ -56,15 +58,15 @@ class AiBrain {
             when (provider) {
                 AiProvider.OPENAI -> {
                     require(apiKey.isNotBlank()) { "API key is missing. Open Settings to add it." }
-                    askOpenAi(apiKey, transcript, history, memorySummary)
+                    askOpenAi(apiKey, transcript, history, memorySummary, model.ifBlank { OPENAI_DEFAULT_MODEL })
                 }
-                AiProvider.GEMINI -> { require(apiKey.isNotBlank()) { "Gemini API key is missing. Open Settings to add it." }; askGemini(apiKey, transcript, history, memorySummary) }
+                AiProvider.GEMINI -> { require(apiKey.isNotBlank()) { "Gemini API key is missing. Open Settings to add it." }; askGemini(apiKey, transcript, history, memorySummary, model.ifBlank { GEMINI_DEFAULT_MODEL }) }
             }
         }
 
     /** Chat-only path: it returns prose and never parses or dispatches device actions. */
     /** General conversation uses a frontier model with optional live web grounding. */
-    suspend fun askConversation(provider: AiProvider, apiKey: String, history: List<Pair<String, String>>, question: String, memorySummary: String = ""): String =
+    suspend fun askConversation(provider: AiProvider, apiKey: String, history: List<Pair<String, String>>, question: String, memorySummary: String = "", model: String = ""): String =
         withContext(Dispatchers.IO) {
             require(apiKey.isNotBlank()) { "Add your $provider API key in Settings to use Chat." }
             require(question.isNotBlank()) { "Type a question first." }
@@ -77,13 +79,13 @@ class AiBrain {
                         input.put(JSONObject().put("role", "assistant").put("content", assistant))
                     }
                     input.put(JSONObject().put("role", "user").put("content", question))
-                    val body = JSONObject().put("model", OPENAI_FRONTIER_MODEL)
+                    val body = JSONObject().put("model", model.ifBlank { OPENAI_DEFAULT_MODEL })
                         .put("instructions", conversationPrompt()).put("input", input)
                         .put("tools", JSONArray().put(JSONObject().put("type", "web_search"))).put("store", false)
                     val request = Request.Builder().url(OPENAI_RESPONSES_URL)
                         .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
                         .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-                    extractOpenAiOutputText(JSONObject(execute(request, longRequestClient)))
+                    extractOpenAiOutputText(JSONObject(execute(request, longRequestClient, "OpenAI", model.ifBlank { OPENAI_DEFAULT_MODEL })))
                 }
                 AiProvider.GEMINI -> {
                     val prompt = buildString {
@@ -96,10 +98,10 @@ class AiBrain {
                     }
                     val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
                         .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
-                        .post(JSONObject().put("model", GEMINI_MODEL).put("store", false).put("input", prompt)
+                        .post(JSONObject().put("model", model.ifBlank { GEMINI_DEFAULT_MODEL }).put("store", false).put("input", prompt)
                             .put("tools", JSONArray().put(JSONObject().put("type", "google_search")))
                             .toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-                    extractGeminiOutputText(JSONObject(execute(request, longRequestClient)))
+                    extractGeminiOutputText(JSONObject(execute(request, longRequestClient, "Gemini", model.ifBlank { GEMINI_DEFAULT_MODEL })))
                 }
             }
             answer.ifBlank { throw IOException("AI returned an empty chat reply.") }
@@ -264,7 +266,7 @@ class AiBrain {
             .put("target", targetType)
     }
 
-    private fun askOpenAi(apiKey: String, transcript: String, history: List<Pair<String, String>>, memorySummary: String): AssistantCommand {
+    private fun askOpenAi(apiKey: String, transcript: String, history: List<Pair<String, String>>, memorySummary: String, model: String): AssistantCommand {
         val input = JSONArray()
         if (memorySummary.isNotBlank()) input.put(JSONObject().put("role", "developer").put("content", "Compact long-term memory; use only when relevant:\n$memorySummary"))
         history.takeLast(20).forEach { (user, assistant) ->
@@ -282,7 +284,7 @@ class AiBrain {
                 JSONObject().put("contact_name", stringProperty("Exact contact name, or empty string"))
                     .put("phone_number", stringProperty("Exact user-spoken phone number, or empty string")),
                 listOf("contact_name", "phone_number")))
-        val body = JSONObject().put("model", OPENAI_FRONTIER_MODEL).put("instructions", systemPrompt())
+        val body = JSONObject().put("model", model).put("instructions", systemPrompt())
             .put("input", input).put("tools", tools).put("tool_choice", "auto").put("store", false)
         val request = Request.Builder().url(OPENAI_RESPONSES_URL)
             .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
@@ -326,8 +328,8 @@ class AiBrain {
             .put("parameters", JSONObject().put("type", "object").put("properties", properties)
                 .put("required", JSONArray(required)).put("additionalProperties", false))
 
-    private fun askGemini(apiKey: String, transcript: String, history: List<Pair<String, String>>, memorySummary: String): AssistantCommand {
-        val models = listOf(GEMINI_MODEL) + GEMINI_FALLBACK_MODELS
+    private fun askGemini(apiKey: String, transcript: String, history: List<Pair<String, String>>, memorySummary: String, selectedModel: String): AssistantCommand {
+        val models = (listOf(selectedModel) + GEMINI_FALLBACK_MODELS).distinct()
         for (model in models) {
             try { return askGeminiModel(apiKey, transcript, model, history, memorySummary) }
             catch (error: Exception) {
@@ -574,7 +576,7 @@ class AiBrain {
         }
     }
 
-    private fun execute(request: Request, httpClient: OkHttpClient = client): String {
+    private fun execute(request: Request, httpClient: OkHttpClient = client, provider: String = "Unknown", model: String = "unknown"): String {
         httpClient.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
@@ -584,10 +586,8 @@ class AiBrain {
                 } catch (_: Exception) {
                     null
                 }
-                throw IOException(
-                    "AI request failed (HTTP " + response.code + "): " +
-                        (detail?.takeIf { it.isNotBlank() } ?: "No provider error detail.")
-                )
+                throw AiRequestException(response.code, provider, model,
+                    detail?.takeIf { it.isNotBlank() } ?: "HTTP ${response.code}: no provider error detail.")
             }
             if (body.isBlank()) throw IOException("AI provider returned an empty response.")
             return body
@@ -681,10 +681,10 @@ class AiBrain {
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private const val GEMINI_MODEL = "gemini-3.8-flash"
-        private val GEMINI_FALLBACK_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+        private const val GEMINI_DEFAULT_MODEL = "gemini-2.5-flash"
+        private val GEMINI_FALLBACK_MODELS = listOf("gemini-2.0-flash", "gemini-2.0-flash-lite")
         private const val IMAGE_MODEL = "gemini-2.5-flash-image"
-        private const val OPENAI_FRONTIER_MODEL = "gpt-6.3-astra"
+        private const val OPENAI_DEFAULT_MODEL = "gpt-4.1-mini"
         private const val OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
         private const val GEMINI_INTERACTIONS_URL =
             "https://generativelanguage.googleapis.com/v1beta/interactions"
