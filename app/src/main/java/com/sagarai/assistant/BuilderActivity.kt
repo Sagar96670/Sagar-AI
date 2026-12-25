@@ -67,6 +67,7 @@ class BuilderActivity : ComponentActivity() {
     private val brain = AiBrain()
     private lateinit var keyStore: SecureKeyStore
     private val versions = mutableStateListOf<BuilderVersion>()
+    private val savedProjects = mutableStateListOf<Pair<String, String>>()
     private var projectId by mutableStateOf("")
     private var projectName by mutableStateOf("My Project")
     private var prompt by mutableStateOf("")
@@ -121,6 +122,15 @@ class BuilderActivity : ComponentActivity() {
                         }
                         Spacer(Modifier.height(10.dp))
                         if (!preview) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { startNewProject() }) { Text("＋ NEW PROJECT") }
+                                Text("Saved: " + savedProjects.size, color = Color(0xFF9DB7CC), fontSize = 11.sp)
+                            }
+                            savedProjects.take(5).forEach { (id, name) ->
+                                TextButton(onClick = { openProject(id) }) {
+                                    Text("OPEN · " + name, color = Color(0xFFB9E8FF), fontSize = 10.sp)
+                                }
+                            }
                             OutlinedTextField(value = projectName, onValueChange = { projectName = it },
                                 modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Project name") })
                             Spacer(Modifier.height(8.dp))
@@ -276,6 +286,7 @@ class BuilderActivity : ComponentActivity() {
             root.put("versions", rows)
             val dir = File(filesDir, "builder_projects").apply { mkdirs() }
             File(dir, "$projectId.json").writeText(root.toString(), Charsets.UTF_8)
+            refreshProjectList()
             getSharedPreferences("sagar_ai_builder", MODE_PRIVATE).edit().putString("latest_project_id", projectId).apply()
         } catch (error: Exception) {
             status = "Project save failed: ${error.localizedMessage ?: "storage error"}"
@@ -284,6 +295,7 @@ class BuilderActivity : ComponentActivity() {
 
     private fun loadLatestProject() {
         try {
+            refreshProjectList()
             projectId = getSharedPreferences("sagar_ai_builder", MODE_PRIVATE).getString("latest_project_id", "").orEmpty()
             if (projectId.isBlank()) return
             val file = File(File(filesDir, "builder_projects"), "$projectId.json")
@@ -299,6 +311,54 @@ class BuilderActivity : ComponentActivity() {
             status = "Loaded local project · ${versions.size} saved versions."
         } catch (error: Exception) {
             status = "Could not load the previous project: ${error.localizedMessage ?: "invalid project file"}"
+        }
+    }
+
+
+    private fun refreshProjectList() {
+        val dir = File(filesDir, "builder_projects")
+        if (!dir.exists()) return
+        val found = dir.listFiles { file -> file.isFile && file.extension == "json" }
+            .orEmpty().mapNotNull { file ->
+                try {
+                    val root = JSONObject(file.readText(Charsets.UTF_8))
+                    val id = root.optString("id")
+                    if (id.isBlank()) null else id to root.optString("name", "Untitled project")
+                } catch (_: Exception) { null }
+            }
+        savedProjects.clear()
+        savedProjects.addAll(found)
+    }
+
+    private fun startNewProject() {
+        projectId = ""
+        projectName = "My Project"
+        prompt = ""
+        html = ""
+        versions.clear()
+        preview = false
+        status = "New project ready. Describe what you want to build."
+    }
+
+    private fun openProject(id: String) {
+        try {
+            val file = File(File(filesDir, "builder_projects"), "$id.json")
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            projectId = id
+            projectName = root.optString("name", "My Project")
+            html = root.optString("html", "")
+            versions.clear()
+            val rows = root.optJSONArray("versions") ?: JSONArray()
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                versions.add(BuilderVersion(row.optString("prompt"), row.optString("html"), row.optLong("timestamp")))
+            }
+            prompt = ""
+            preview = false
+            status = "Opened " + projectName + " · " + versions.size + " versions."
+            getSharedPreferences("sagar_ai_builder", MODE_PRIVATE).edit().putString("latest_project_id", id).apply()
+        } catch (error: Exception) {
+            status = "Could not open project: " + (error.localizedMessage ?: "invalid project")
         }
     }
 
