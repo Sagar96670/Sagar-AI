@@ -2087,6 +2087,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         isTtsSpeaking = false
         finalSpeechUtteranceId = ""
         abandonRecognitionAudioFocus()
+        if (!activeSession) beginActiveSession()
         sessionHandler.postDelayed({
             if (activeSession && !isListening && !recognitionStarting) startListening()
         }, 180L)
