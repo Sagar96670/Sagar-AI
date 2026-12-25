@@ -1694,7 +1694,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val rawDetail = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
         val is429 = statusCode == 429
         val lower = rawDetail.lowercase(Locale.ROOT)
-        val daily = listOf("per_day", "per day", "requestsperday", "daily quota", "daily limit", "billing", "quota exhausted", "limit: 0").any { lower.contains(it) }
+        val daily = listOf("per_day", "per day", "perday", "requestsperday", "requests_per_day", "daily quota",
+            "daily limit", "billing quota", "billing limit", "quota exhausted", "limit: 0").any { lower.contains(it) }
         val detail = when {
             is429 && daily -> "Gemini ki daily quota/billing limit khatam ho gayi hai. Billing ya quota reset hone tak OpenAI provider switch karein."
             is429 -> "Gemini par temporary RPM/rate-limit burst hai. Thodi der baad retry karein; available models aur saved OpenAI key par failover bhi try kiya gaya."
