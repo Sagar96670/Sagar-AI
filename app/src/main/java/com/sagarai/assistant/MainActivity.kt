@@ -1725,7 +1725,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 val detail = error.localizedMessage ?: "Request failed"
                 if (isMissingApiKeyError(detail)) promptForApiKey(selectedProvider)
                 chatStatus = "Chat failed: $detail"
-                reportAiError(error, selectedProvider, requestModel, speakNotice = false)
+                reportAiError(error, selectedProvider, requestModel, speakNotice = true)
             } finally { isChatBusy = false }
         }
     }
