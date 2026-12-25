@@ -46,7 +46,7 @@ class AiBrain {
         .callTimeout(150, TimeUnit.SECONDS)
         .build()
 
-    suspend fun ask(provider: AiProvider, apiKey: String, transcript: String, history: List<Pair<String, String>> = emptyList()): AssistantCommand =
+    suspend fun ask(provider: AiProvider, apiKey: String, transcript: String, history: List<Pair<String, String>> = emptyList(), memorySummary: String = ""): AssistantCommand =
         withContext(Dispatchers.IO) {
             require(transcript.isNotBlank()) { "I did not receive a voice transcript." }
             val localCommand = matchLocalIntent(transcript)
@@ -56,21 +56,22 @@ class AiBrain {
             when (provider) {
                 AiProvider.OPENAI -> {
                     require(apiKey.isNotBlank()) { "API key is missing. Open Settings to add it." }
-                    askOpenAi(apiKey, transcript, history)
+                    askOpenAi(apiKey, transcript, history, memorySummary)
                 }
-                AiProvider.GEMINI -> { require(apiKey.isNotBlank()) { "Gemini API key is missing. Open Settings to add it." }; askGemini(apiKey, transcript, history) }
+                AiProvider.GEMINI -> { require(apiKey.isNotBlank()) { "Gemini API key is missing. Open Settings to add it." }; askGemini(apiKey, transcript, history, memorySummary) }
             }
         }
 
     /** Chat-only path: it returns prose and never parses or dispatches device actions. */
     /** General conversation uses a frontier model with optional live web grounding. */
-    suspend fun askConversation(provider: AiProvider, apiKey: String, history: List<Pair<String, String>>, question: String): String =
+    suspend fun askConversation(provider: AiProvider, apiKey: String, history: List<Pair<String, String>>, question: String, memorySummary: String = ""): String =
         withContext(Dispatchers.IO) {
             require(apiKey.isNotBlank()) { "Add your $provider API key in Settings to use Chat." }
             require(question.isNotBlank()) { "Type a question first." }
             val answer = when (provider) {
                 AiProvider.OPENAI -> {
                     val input = JSONArray()
+                    if (memorySummary.isNotBlank()) input.put(JSONObject().put("role", "developer").put("content", "Compact long-term memory; use only when relevant:\n$memorySummary"))
                     history.takeLast(20).forEach { (user, assistant) ->
                         input.put(JSONObject().put("role", "user").put("content", user))
                         input.put(JSONObject().put("role", "assistant").put("content", assistant))
@@ -87,6 +88,7 @@ class AiBrain {
                 AiProvider.GEMINI -> {
                     val prompt = buildString {
                         append(conversationPrompt()).append("\n\n")
+                        if (memorySummary.isNotBlank()) append("Compact long-term user memory:\n").append(memorySummary).append("\n\n")
                         history.takeLast(20).forEach { (user, assistant) ->
                             append("User: ").append(user).append("\nAssistant: ").append(assistant).append("\n")
                         }
@@ -127,14 +129,83 @@ class AiBrain {
     private fun isExplicitLocalDeviceCommand(text: String): Boolean =
         Regex("(?i)^\\s*(?:please\\s+)?(?:open|launch|start|close|exit|play|pause|resume|call|phone|dial|turn\\s+on|turn\\s+off|set\\s+volume|increase\\s+volume|decrease\\s+volume|volume\\s+(?:up|down)|set\\s+brightness|scroll\\s+(?:up|down)|expand\\s+|search\\s+(?:youtube|chrome)|youtube\\s+search|wifi\\s+(?:on|off)|toggle\\s+wifi|torch\\s+(?:on|off))\\b|^(?:मुझे\\s+)?(?:खोलो|खोल\\s+दो|चलाओ|बजाओ|कॉल\\s+करो|फोन\\s+लगाओ|स्क्रॉल\\s+(?:ऊपर|नीचे))").containsMatchIn(text.trim())
 
-    /** Conservative STT cleanup: normalize spacing and a few high-confidence product/action spellings without rewriting names or negation. */
+    /** Conservative Hindi/Hinglish STT repair; never fuzzy-rewrites contact names or removes negation. */
     fun normalizeTranscript(raw: String): String {
-        var value = raw.trim().replace(Regex("\\s+"), " ")
-        value = value.replace(Regex("(?i)\\byoo?\\s*tube\\b"), "YouTube")
-            .replace(Regex("(?i)\\byou\\s*tube\\b"), "YouTube")
-            .replace(Regex("(?i)\\bwi[ -]?fi\\b"), "Wi-Fi")
-            .replace(Regex("(?i)\\bwhats?app\\b"), "WhatsApp")
-        return value
+        var value = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFC)
+            .replace(Regex("[\\u200B-\\u200D\\uFEFF]"), "")
+            .replace(Regex("\\s+"), " ").trim()
+        val repairs = linkedMapOf(
+            "nhi" to "nahi", "nai" to "nahi", "nahee" to "nahi", "nahin" to "nahi",
+            "krdo" to "kar do", "kr do" to "kar do", "kro" to "karo", "kardo" to "kar do",
+            "krna" to "karna", "lagado" to "laga do", "lga do" to "laga do", "lagaoo" to "lagao",
+            "chlao" to "chalao", "chl do" to "chala do", "muje" to "mujhe", "jra" to "zara",
+            "jara" to "zara", "plz" to "please", "pls" to "please", "youtub" to "youtube",
+            "you tube" to "youtube", "whats app" to "whatsapp", "wifi" to "wi-fi"
+        )
+        repairs.forEach { (wrong, right) ->
+            value = value.replace(Regex("(?i)(?<![\\p{L}\\p{N}])" + Regex.escape(wrong) + "(?![\\p{L}\\p{N}])"), right)
+        }
+        return value.replace("नही", "नहीं").replace("नहि", "नहीं")
+            .replace(Regex("\\s+([,!?।])"), "$1").trim()
+    }
+
+    /** OpenAI neural speech synthesis. API keys are supplied only from SecureKeyStore by the caller. */
+    suspend fun synthesizeOpenAiSpeech(apiKey: String, text: String, gender: String, hindi: Boolean): ByteArray =
+        withContext(Dispatchers.IO) {
+            require(apiKey.isNotBlank()) { "OpenAI API key is missing for cloud voice." }
+            require(text.isNotBlank() && text.length <= 4000) { "Cloud voice text must contain 1–4000 characters." }
+            val voice = if (gender.equals("male", true)) "ash" else "coral"
+            val instructions = if (hindi)
+                "Speak naturally in conversational Hindi and Hinglish with a warm Indian accent, clear pronunciation, gentle pauses, and relaxed human pacing. Do not read punctuation aloud."
+            else
+                "Speak in warm conversational Indian English with clear pronunciation, gentle pauses, and relaxed human pacing. Do not read punctuation aloud."
+            val body = JSONObject().put("model", "gpt-4o-mini-tts").put("voice", voice)
+                .put("input", text).put("instructions", instructions).put("response_format", "mp3")
+            val request = Request.Builder().url("https://api.openai.com/v1/audio/speech")
+                .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
+                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val detail = response.body?.string().orEmpty().take(400)
+                    throw IOException("Cloud voice failed (HTTP ${response.code}): ${detail.ifBlank { "No provider detail." }}")
+                }
+                response.body?.bytes()?.takeIf { it.isNotEmpty() }
+                    ?: throw IOException("Cloud voice returned an empty audio file.")
+            }
+        }
+
+    /** Summarizes stable preferences, facts and ongoing projects into a compact durable note. */
+    suspend fun summarizeMemory(provider: AiProvider, apiKey: String, previousSummary: String,
+                                history: List<Pair<String, String>>): String = withContext(Dispatchers.IO) {
+        require(apiKey.isNotBlank()) { "API key is missing for memory summary." }
+        val transcript = history.takeLast(10).joinToString("\n") { (u, a) -> "User: $u\nAssistant: $a" }
+        val prompt = """
+            Update a compact long-term memory for this assistant user. Keep only stable preferences,
+            names/roles explicitly provided, ongoing projects, recurring constraints, and important
+            facts the user explicitly stated. Do not infer sensitive traits. Drop temporary questions,
+            one-off trivia, outdated details, and assistant guesses. Preserve negations and exact preferences.
+            Merge with the previous summary, remove duplicates, and return plain text only, at most 900 characters.
+            Previous summary: ${previousSummary.ifBlank { "(none)" }}
+            Recent conversation:
+            $transcript
+        """.trimIndent()
+        when (provider) {
+            AiProvider.OPENAI -> {
+                val request = Request.Builder().url(OPENAI_RESPONSES_URL)
+                    .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
+                    .post(JSONObject().put("model", OPENAI_FRONTIER_MODEL)
+                        .put("instructions", "Return only a concise factual memory summary. Do not invent details.")
+                        .put("input", prompt).put("store", false).toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+                extractOpenAiOutputText(JSONObject(execute(request, longRequestClient))).take(900)
+            }
+            AiProvider.GEMINI -> {
+                val request = Request.Builder().url(GEMINI_INTERACTIONS_URL)
+                    .header("x-goog-api-key", apiKey).header("Content-Type", "application/json")
+                    .post(JSONObject().put("model", GEMINI_MODEL).put("store", false).put("input", prompt)
+                        .toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+                extractGeminiOutputText(JSONObject(execute(request, longRequestClient))).take(900)
+            }
+        }
     }
 
     /** Attempts Gemini image editing; unsupported key/model access is reported to the UI. */
@@ -193,8 +264,9 @@ class AiBrain {
             .put("target", targetType)
     }
 
-    private fun askOpenAi(apiKey: String, transcript: String, history: List<Pair<String, String>>): AssistantCommand {
+    private fun askOpenAi(apiKey: String, transcript: String, history: List<Pair<String, String>>, memorySummary: String): AssistantCommand {
         val input = JSONArray()
+        if (memorySummary.isNotBlank()) input.put(JSONObject().put("role", "developer").put("content", "Compact long-term memory; use only when relevant:\n$memorySummary"))
         history.takeLast(20).forEach { (user, assistant) ->
             input.put(JSONObject().put("role", "user").put("content", user))
             input.put(JSONObject().put("role", "assistant").put("content", assistant))
@@ -254,10 +326,10 @@ class AiBrain {
             .put("parameters", JSONObject().put("type", "object").put("properties", properties)
                 .put("required", JSONArray(required)).put("additionalProperties", false))
 
-    private fun askGemini(apiKey: String, transcript: String, history: List<Pair<String, String>>): AssistantCommand {
+    private fun askGemini(apiKey: String, transcript: String, history: List<Pair<String, String>>, memorySummary: String): AssistantCommand {
         val models = listOf(GEMINI_MODEL) + GEMINI_FALLBACK_MODELS
         for (model in models) {
-            try { return askGeminiModel(apiKey, transcript, model, history) }
+            try { return askGeminiModel(apiKey, transcript, model, history, memorySummary) }
             catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 // One bounded attempt per model; no fixed sleep/retry delay.
@@ -298,13 +370,13 @@ class AiBrain {
                 .put("phone_number", stringProperty("Exact user-spoken phone number, or empty string")),
             listOf("contact_name", "phone_number")))
 
-    private fun askGeminiModel(apiKey: String, transcript: String, model: String, history: List<Pair<String, String>>): AssistantCommand {
+    private fun askGeminiModel(apiKey: String, transcript: String, model: String, history: List<Pair<String, String>>, memorySummary: String): AssistantCommand {
         val responseSchema = JSONObject().put("type", "object").put("additionalProperties", false)
             .put("properties", schemaProperties(false)).put("required", requiredFields())
         val historyText = history.takeLast(20).joinToString("\n") { (user, assistant) ->
             "Earlier user: $user\nEarlier Sagar-AI: $assistant"
         }
-        val prompt = systemPrompt() + "\n\nRecent conversation context (may be empty):\n" + historyText +
+        val prompt = systemPrompt() + "\n\nCompact long-term user memory:\n" + memorySummary + "\n\nRecent conversation context (may be empty):\n" + historyText +
             "\n\nCurrent user voice transcript:\n" + transcript +
             "\n\nReturn only the JSON object matching the supplied schema."
         val responseFormat = JSONArray().put(JSONObject().put("type", "text")
