@@ -69,7 +69,7 @@ class AiBrain {
                         try { askOpenAi(fallbackOpenAiKey, transcript, history, memorySummary, OPENAI_DEFAULT_MODEL) }
                         catch (fallbackError: Exception) {
                             if (fallbackError is kotlinx.coroutines.CancellationException) throw fallbackError
-                            throw AiRequestException((fallbackError as? AiRequestException)?.statusCode ?: (error as? AiRequestException)?.statusCode ?: 0,
+                            throw AiRequestException((error as? AiRequestException)?.statusCode ?: (fallbackError as? AiRequestException)?.statusCode ?: 0,
                                 "Gemini → OpenAI", (fallbackError as? AiRequestException)?.modelName ?: OPENAI_DEFAULT_MODEL,
                                 "Gemini failover ke baad OpenAI bhi unavailable hai. Gemini: " + error.message.orEmpty() + "; OpenAI: " + fallbackError.message.orEmpty())
                         }
@@ -456,7 +456,7 @@ class AiBrain {
         var lastError: Exception? = null
         for (model in models) {
             var attempt = 0
-            while (attempt < 2) {
+            while (attempt < 3) {
                 try { return askGeminiModel(apiKey, transcript, model, history, memorySummary) }
                 catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
