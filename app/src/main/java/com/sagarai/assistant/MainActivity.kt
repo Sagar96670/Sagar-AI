@@ -2283,6 +2283,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             voiceQualityNote = if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED)
                 "No suitable " + (if (ttsHindi) "Hindi" else "English") + " voice is installed. Install voice data in Android Text-to-Speech settings."
             else "No gender-labelled voice is exposed by this TTS engine; selected its language fallback."
+            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                jsonLog = JSONObject().put("status", "tts_voice_data_missing")
+                    .put("provider", "Android TTS").put("model", if (ttsHindi) "hi-IN" else "en-IN")
+                    .put("message", voiceQualityNote).toString(2)
+            }
         }
     }
 
