@@ -1318,10 +1318,22 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (Regex("(?i)\\b(stop|sleep|band karo|so jao)\\b|बंद करो|सो जाओ").containsMatchIn(transcript)) { sleepActiveSession(); speak("Theek hai, main sleeping mode mein ja raha hoon."); return }
         if (isStoryRequest(transcript)) { generateAndTellStory(transcript); return }
         val startsAnotherIntent = Regex("(?i)^\\s*(?:open|launch|start|play|search|close|exit|scroll|turn|set|what|who|when|how|weather|news|time|volume|brightness|wifi|hotspot|settings|tell|story)\\b|\\b(?:play|video|youtube|song|music)\\b|\\byoutube\\b.*\\b(?:play|search|par)\\b|\\b(?:chalao|bajao|kholo|khol do)\\b|(?:खोलो|खोल दो|चलाओ|बजाओ|मौसम|समय|वीडियो|गाना)").containsMatchIn(transcript)
+        if (wasCallClarification && (isNegatedCallMention(transcript) ||
+                Regex("(?i)^\\s*(?:no|nope|cancel|stop|nahi|nahin|mat karo|rehne do|छोड़ो|नहीं)\\s*$").containsMatchIn(transcript))) {
+            pendingCallClarification = false
+            statusText = "Theek hai, call request cancel kar di. No contact lookup or call was started."
+            speak(statusText)
+            return
+        }
         if (wasCallClarification && !startsAnotherIntent) {
             val cleanName = cleanContactName(transcript)
-            if (cleanName.isBlank()) {
-                statusText = "Kise call karna hai? Contact ka poora naam ya phone number boliye. No contact search was started."
+            val looksLikeNameOrNumber = cleanName.matches(Regex("^[\\p{L}\\p{N}][\\p{L}\\p{N} .'+()_-]{0,49}$")) &&
+                cleanName.split(Regex("\\s+")).size <= 5 &&
+                !Regex("(?i)\\b(?:i|you|want|don't|dont|do|not|never|please|call|phone|dial|later|back|anyone|someone|nahi|nahin|mat)\\b")
+                    .containsMatchIn(cleanName)
+            if (!looksLikeNameOrNumber || cleanName.isBlank()) {
+                pendingCallClarification = false
+                statusText = "Contact name clear nahi hua. Call cancel kar di; zarurat ho to dobara poora naam ya number boliye."
                 speak(statusText)
             } else executeAndroidAction(AssistantCommand("Checking the clarified contact.", "call_number", query = cleanName))
             return
