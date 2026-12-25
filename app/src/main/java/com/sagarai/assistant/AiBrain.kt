@@ -330,6 +330,7 @@ class AiBrain {
 
     private fun askGemini(apiKey: String, transcript: String, history: List<Pair<String, String>>, memorySummary: String, selectedModel: String): AssistantCommand {
         val models = (listOf(selectedModel) + GEMINI_FALLBACK_MODELS).distinct()
+        var lastError: Exception? = null
         for (model in models) {
             try { return askGeminiModel(apiKey, transcript, model, history, memorySummary) }
             catch (error: Exception) {
@@ -338,7 +339,7 @@ class AiBrain {
                 if (error !is AiRequestException || error.statusCode !in listOf(400, 404, 422)) throw error
             }
         }
-        throw IOException("Gemini is unavailable or rejected the request. Check the API key, model access, quota, and network, then retry.")
+        throw lastError ?: IOException("Gemini is unavailable. Change model in Settings or check API key, quota and network.")
     }
 
     private fun parseDeviceFunction(name: String, args: JSONObject): AssistantCommand = when (name) {
